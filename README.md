@@ -1,7 +1,7 @@
 # 素材工单管理系统 · Tauri 2 重构版
 
-原项目是 PySide6 桌面端（仓库根目录 `src/`，共 1.6 万行）。本目录是它的 Tauri 2 重构版，
-**Python 版一行未改**，可随时回退。
+原项目是 PySide6 桌面端：[STlxx-lin/asset-tickets](https://github.com/STlxx-lin/asset-tickets)。本仓库是它的
+Tauri 2 重构版，**Python 版一行未改**，仍可继续用原仓库维护旧版。
 
 - 技术栈：Tauri 2（Rust）+ React 19 + Vite 7 + Tailwind CSS v4 + [BoardUI](https://github.com/BoardUI/boardui)（React Aria + Tailwind v4 的组件源码分发）
 - 数据访问：**全部在 Rust 侧**（sqlx 直连 MySQL、读取本机内网 IP）。浏览器窗口拿不到数据库凭据
@@ -16,7 +16,6 @@
 ## 一、目录结构
 
 ```
-desktop/
 ├─ src/                     前端（React + TS）
 │  ├─ App.tsx               启动装载 → 角色选择 → 工作台
 │  ├─ screens/              BootScreen / LoginScreen / DashboardScreen / LogsCenter / SettingsCenter / ComingSoonPage
@@ -55,7 +54,6 @@ desktop/
 3. Node ≥ 18（本机 24）
 
 ```bash
-cd desktop
 npm install
 
 # 开发（同时启动 Vite 1420 端口与 Tauri 窗口）
@@ -81,6 +79,9 @@ npm run tauri build
 查找顺序（先命中者胜）：exe 同目录 → macOS `Contents/Resources` → 仓库根目录 → 当前工作目录。
 环境变量优先于文件。需要的键见 `.env.example`；**`.env` 不会被打包**，部署时放在 exe 旁边。
 
+首次连一个新库要先执行 `src-tauri/migrations/` 下的 000–004；`npm run test:db:it` 会自动建临时库并全部跑一遍，
+也可以手工 `mysql -u<user> -p <库名> < src-tauri/migrations/002_status_history_and_version_lock.sql`。
+
 ### 选哪个库
 
 与 Python 版 `config.DB_SWITCH` 同一套开关，默认 **`db2` = cs1**：
@@ -95,7 +96,7 @@ npm run tauri build
 
 ## 三、与 Python 版的对应关系
 
-| 功能 | Python（src/） | 本版（desktop/） |
+| 功能 | Python（asset-tickets） | 本版（本仓库） |
 | --- | --- | --- |
 | `.env` 加载、数据库常量、默认角色 | `core/config.py` | `src-tauri/src/config.rs` |
 | 角色/部门/用户、工单、日志查询 | `core/database.py`（SELECT 部分） | `src-tauri/src/db.rs` |
@@ -304,7 +305,7 @@ Rust 侧 `AppState::resolve_actor` / `resolve_departments` 在每条业务命令
 1. exe 同目录
 2. macOS `Contents/Resources`
 3. `%APPDATA%\素材工单系统\.env`（per-user 安装后 exe 目录写不进去时的落点）
-4. 开发期 `desktop/.env` → 仓库根 `.env`
+4. 开发期仓库根 `.env`
 5. 当前工作目录
 
 ### 6.4 审计日志
@@ -437,4 +438,5 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 
 ## 八、回滚
 
-删除 `desktop/` 目录即可回到原状；Python 版的 `src/`、`main.py`、`requirements.txt` 从未改动。
+本仓库只包含 Tauri 端，不涉及 Python 版代码；需要旧版时直接使用
+[STlxx-lin/asset-tickets](https://github.com/STlxx-lin/asset-tickets)。

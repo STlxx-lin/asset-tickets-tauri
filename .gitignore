@@ -1,4 +1,4 @@
-# 依赖与构建产物（新工程位于 desktop/，Python 版文件保持原样）
+# 依赖与构建产物（本仓库为 Tauri 端独立仓库）
 node_modules/
 dist/
 src-tauri/target/
