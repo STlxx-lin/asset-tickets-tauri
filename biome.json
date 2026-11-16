@@ -1,0 +1,69 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": {
+    "enabled": false,
+    "clientKind": "git",
+    "useIgnoreFile": false
+  },
+  "files": {
+    "includes": [
+      "src/**",
+      "scripts/**/*.mjs",
+      "vite.config.ts",
+      "*.json",
+      "!src-tauri/target",
+      "!dist",
+      "!.mimosa",
+      "!devlogs",
+      "!src-tauri/gen"
+    ],
+    "ignoreUnknown": true
+  },
+  "formatter": {
+    "enabled": false
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "assist": {
+    "enabled": false
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
+  },
+  "overrides": [
+    {
+      "includes": [
+        "scripts/**/*.mjs"
+      ],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noConsole": "off"
+          },
+          "performance": {
+            "useDomNodeTextContent": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": [
+        "src/**/*.tsx",
+        "src/**/*.ts"
+      ],
+      "linter": {
+        "rules": {
+          "style": {
+            "useConst": "error"
+          }
+        }
+      }
+    }
+  ]
+}

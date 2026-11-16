@@ -1,0 +1,281 @@
+@import "../../styles/globals.css";
+
+/* ---------------------------------------------------------------------------
+ * 工单管理系统 · 主题覆盖
+ *
+ * 沿用原 PySide6 版的深色色板（main_window.py / work_order_detail.py 里
+ * 硬编码的背景、卡片、输入框与强调色），只覆盖语义 token，不改 BoardUI
+ * 组件源码。
+ *   bg       #121418   页面底色
+ *   card     #1a1d24   卡片
+ *   input    #232732   输入框 / 胶囊底
+ *   border   #282c37   分隔线与描边
+ *   accent   #4f8ef7   强调色（setThemeColor('#4f8ef7')）
+ * --------------------------------------------------------------------------- */
+
+:root {
+  --font-inter: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans SC", system-ui, sans-serif;
+  /* -------------------------------------------------------------------------
+   * 兼容别名（deprecated，仅为过渡保留）
+   *
+   * 组件代码已全部改用 BoardUI 语义 token（text-text-primary / bg-background-*
+   * / border-separator-border …），desktop/src 下 *.tsx 对这些 --wms-* 变量
+   * 已是零引用。仍然保留它们，只有下面两处非组件消费方在用：
+   *   1) 本文件 .dark 块把 BoardUI 语义 token 桥接回这套深色色板（视觉基线）；
+   *   2) 本文件的 body / 滚动条 / 工单表格 / 弹窗底部分隔线等原生 CSS 规则。
+   * 新代码不要再引用 --wms-*，直接用语义 token；等这些原生规则也迁完后可以整块删除。
+   * ------------------------------------------------------------------------- */
+  --wms-bg: #121418;
+  --wms-card: #1a1d24;
+  --wms-input: #232732;
+  --wms-border: #282c37;
+  --wms-accent: #4f8ef7;
+  --wms-text: #e8eaed;
+  --wms-text-dim: #9ba3b0;
+
+  /* -------------------------------------------------------------------------
+   * 字号 / 圆角
+   *
+   * 这里曾经用 --fs-meta/--fs-body/--fs-strong/--fs-title 与 --r-control/--r-card
+   * 维护一套自定义字号圆角刻度。组件已全部改用 styles/typography.css 的 BoardUI
+   * 复合排版类（text-caption-2-* 11px / text-caption-1-* 12px / text-body-2-* 13px
+   * / text-body-* 14px / text-title-2-* 20px …，圆角用 BoardUI rounded-* 刻度），
+   * 这些变量在全仓已是零引用，故删除，避免再出现第二套刻度。
+   * ------------------------------------------------------------------------- */
+}
+
+/* 深色 + 强调色：直接落在 .dark（index.html 固定挂载）上 */
+.dark {
+  --color-accent-400: #6aa3f9;
+  --color-accent-500: var(--wms-accent);
+  --color-accent-600: #3b7ce6;
+
+  --color-background-full: var(--wms-bg);
+  --color-background-primary-default: var(--wms-card);
+  --color-background-secondary-default: #16191f;
+  --color-background-tertiary-default: var(--wms-input);
+  --color-background-secondary-solid: #16191f;
+
+  --color-border-secondary: var(--wms-border);
+  --color-border-primary: var(--wms-border);
+
+  --color-text-primary: var(--wms-text);
+  --color-text-secondary: var(--wms-text-dim);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--wms-bg);
+  color: var(--wms-text);
+  font-family: var(--font-inter);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* 桌面端不需要文本选择光标，但日志、ID、路径要能选中复制 */
+input,
+textarea,
+[data-selectable] {
+  user-select: text;
+}
+
+/* 细滚动条，贴合深色卡片。
+   #2f3441 / #3a4050 是本工程自有滚动条色板的字面定义（BoardUI 无 scrollbar token），
+   属于「变量定义处应当写字面值」的一类，保留。 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #2f3441;
+  border-radius: 999px;
+  border: 2px solid var(--wms-bg);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3a4050;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 工单表格行高 32px：一屏多看几行，同时保证 28px 状态胶囊不贴边 */
+.wms-table-row {
+  height: 32px;
+}
+
+/* ---------------------------------------------------------------------------
+ * 状态胶囊
+ *
+ * 原来把进度做成整块填充底色，导致两个问题：百分比只能猜（藏在 sr-only 里），
+ * 状态名又被填充宽度和文字长度同时挤压，「美工重新制作」这类长状态名被截断。
+ *
+ * 现在拆成三段：状态名 + 细进度条 + 百分比。
+ * 进度条独立占位，长度即百分比，和文字长度互不影响。
+ * --------------------------------------------------------------------------- */
+.wms-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 22px;
+  min-width: 0;
+}
+.wms-pill__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 进度条：底轨用状态色的浅色，填充用状态色本身，长度 = 百分比 */
+.wms-pill__bar {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 4px;
+  border-radius: 2px;
+  overflow: hidden;
+  background: var(--track-bg);
+}
+.wms-pill__bar-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 2px;
+  background: var(--bar-color);
+}
+/* 100% 时在末端补一个实心点，和进行中的状态区分开 */
+.wms-pill__bar-fill[data-full="true"] {
+  box-shadow: 0 0 0 1px var(--bar-color);
+}
+.wms-pill__pct {
+  flex: none;
+  width: 34px;
+  text-align: right;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--pct-color);
+}
+
+/* 工单表格：BoardUI Table 原语默认 py-2.5（约 49px 行高），一屏放不下几行。
+   这里只对本页表格收紧内边距，保持原 PySide6 版的 32px 密度，表头也更亮一些。 */
+.wms-orders-table.bui-table th,
+.wms-orders-table.bui-table td {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+.wms-orders-table.bui-table th {
+  color: var(--wms-text-dim);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.wms-orders-table.bui-table tbody tr:not(:last-child) {
+  /* 与组件侧 divide-separator-border 同源，避免两套分隔线色 */
+  border-bottom-color: var(--color-separator-border);
+}
+.wms-orders-table.bui-table tbody tr[data-selected] {
+  /* 选中行高亮 = accent 15% 叠在卡片底色上，与旧 #1e2a3d 视觉等效，但跟随 accent token */
+  background: color-mix(in oklab, var(--color-accent-500) 15%, transparent);
+  box-shadow: inset 2px 0 0 var(--color-accent-500);
+}
+
+/* 启动页的不确定进度条 */
+@keyframes wms-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+.wms-indeterminate {
+  animation: wms-indeterminate 1.4s ease-in-out infinite;
+}
+
+/* ---------------------------------------------------------------------------
+ * 响应式（原生媒体查询）
+ *
+ * 本工程的 Tailwind 主题覆盖了变体定义，`xl:` / `2xl:` 这类断点工具类
+ * 不会生成。这里用原生 @media 直接控制，只挂在具名类上，不碰组件源码。
+ * --------------------------------------------------------------------------- */
+
+/* 日志栏显示与否只由 data-log-shown 决定（组件按窗口宽度 + 用户选择算出），
+   CSS 只管尺寸，不再做隐藏逻辑，避免两处规则打架。 */
+@media (max-width: 1365px) {
+  .wms-dash-grid {
+    grid-template-columns: minmax(0, 1fr) 248px;
+  }
+  .wms-dash-grid[data-log-shown="true"] {
+    grid-template-columns: 200px minmax(0, 1fr) 248px;
+  }
+}
+@media (min-width: 1366px) and (max-width: 1599px) {
+  .wms-dash-grid {
+    grid-template-columns: 208px minmax(0, 1fr) 236px;
+  }
+  .wms-dash-grid[data-log-shown="false"] {
+    grid-template-columns: minmax(0, 1fr) 236px;
+  }
+}
+@media (min-width: 1600px) {
+  .wms-dash-grid[data-log-shown="false"] {
+    grid-template-columns: minmax(0, 1fr) 248px;
+  }
+}
+
+/* 统一隐藏：任何宽度下 logShown=false 都不显示左栏 */
+.wms-dash-grid[data-log-shown="false"] .wms-log-rail {
+  display: none;
+}
+
+/* 工具条里的「操作记录」开关：宽屏且日志栏可见时隐藏（左栏自带收起按钮），
+   其余情况显示，保证总有入口。 */
+@media (min-width: 1366px) {
+  .wms-dash-grid[data-log-shown="true"] .wms-log-toggle-always {
+    display: none;
+  }
+}
+
+/* 窄窗口收起「本月 / 近31天 / 本年 / 本周」快捷组，避免筛选栏折行 */
+@media (max-width: 1439px) {
+  .wms-quick-range {
+    display: none;
+  }
+}
+
+/* 登录页：窗口不够宽时收起左侧品牌栏，只留身份确认 */
+@media (max-width: 899px) {
+  .wms-login-brand {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * 弹窗（新建 / 编辑工单等）
+ *
+ * BoardUI 的 ModalFooter 用 `sm:flex-row` 控制按钮排列，而本工程的 Tailwind
+ * 断点变体不生成，所以那一条不会生效。这里用原生 CSS 固定为右对齐横排，
+ * 并加一条分隔线，让操作区与表单内容区分开。
+ * --------------------------------------------------------------------------- */
+.wms-modal-footer {
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  margin-top: 0;
+  padding-top: 16px;
+  padding-bottom: 0;
+  border-top: 1px solid var(--color-separator-border);
+}

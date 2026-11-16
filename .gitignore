@@ -1,0 +1,34 @@
+# 依赖与构建产物（新工程位于 desktop/，Python 版文件保持原样）
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/target-it/
+devlogs/
+*.log
+
+# 本地环境配置：绝不可提交（含数据库密码 / 管理员密码 / API Token）
+.env
+.env.*
+!.env.example
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.iml
+
+# Tauri 生成的 schema（每次构建自动重建）
+src-tauri/gen/schemas/
+
+# 工具状态目录（含 hook-state / 历史报告，绝不提交）
+.mimosa/
+
+# UI 回归产物与历史截图（可随时用脚本重建，不进仓库）
+devlogs2/
+
+# 真库集成测试的本地 MariaDB（约 500 MB 解压后，缓存 + datadir 都不提交）
+.it-db/
+
+# 临时调试脚本（本机 CDP 探针，不进仓库）
+scripts/_probe-*.mjs
