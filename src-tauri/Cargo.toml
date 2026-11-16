@@ -45,7 +45,13 @@ hmac = "0.12"
 log = "0.4"
 if-addrs = "0.13"
 tauri-plugin-log = "2"
+# 每个平台只启用对应的系统凭据库后端：windows-native 在 macOS 上会缺
+# macos 后端而静默降级成 mock（凭据读不到），反之亦然。
+[target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
 
 [profile.release]
 codegen-units = 1

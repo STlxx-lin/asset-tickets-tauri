@@ -101,6 +101,27 @@ npm run tauri build
 切换方式：在 `.env` 写 `DB_SWITCH=db1`（环境变量同名时优先）。启动日志会打印实际连到的库，
 形如 `数据库连接成功: cs1@192.168.0.54:3306/cs1`，两个库结构相同、行数接近，排查时以此为准。
 
+### 自动打包（Windows / macOS）
+
+`.github/workflows/desktop-build.yml` 在三种 runner 上各出一个安装包：
+
+| 平台 | runner | 产物 | 说明 |
+| --- | --- | --- | --- |
+| Windows x64 | `windows-latest` | `*.exe`（NSIS，当前用户安装） | 平台配置在 `src-tauri/tauri.windows.conf.json` |
+| macOS Apple Silicon | `macos-14` | `*.dmg` | `aarch64-apple-darwin` |
+| macOS Intel | `macos-14` | `*.dmg` | `x86_64-apple-darwin` 交叉编译 |
+
+触发方式：
+
+- 推 `v*` 标签（如 `git tag v2.1.0 && git push origin v2.1.0`）→ 打包并在 GitHub 上生成 Release
+- 手动跑 `desktop-build`（Actions → Run workflow）→ 只打包，产物在 Actions 页面下载
+
+三个平台都**未签名、未公证**：Windows 首次运行会有 SmartScreen 提示，macOS 需要用户右键打开或在
+「系统设置 → 隐私与安全性」里放行。要正式分发需自备证书，再补 `TAURI_SIGNING_*` / Apple 公证凭据。
+
+`keyring` 依赖按平台分别启用后端（Windows `windows-native`、macOS `apple-native`），
+详见 `src-tauri/Cargo.toml`；否则在 macOS 上会静默降级成内存 mock，读不到已保存的密钥。
+
 ## 三、与 Python 版的对应关系
 
 | 功能 | Python（asset-tickets） | 本版（本仓库） |
