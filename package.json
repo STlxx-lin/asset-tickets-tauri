@@ -23,7 +23,13 @@
     "test:ui": "node scripts/ui-verify.mjs"
   },
   "type": "module",
-  "private": "true",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/STlxx-lin/asset-tickets-tauri.git"
+  },
+  "homepage": "https://github.com/STlxx-lin/asset-tickets-tauri#readme",
+  "keywords": ["tauri", "react", "typescript", "rust", "work-order"],
+  "private": true,
   "dependencies": {
     "@internationalized/date": "^3.12.4",
     "@tauri-apps/plugin-dialog": "^2.8.4",

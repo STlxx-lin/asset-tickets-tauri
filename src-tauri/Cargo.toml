@@ -5,6 +5,8 @@ description = "素材工单管理系统 · Tauri 2 重构版"
 edition = "2021"
 rust-version = "1.90"
 publish = false
+repository = "https://github.com/STlxx-lin/asset-tickets-tauri"
+homepage = "https://github.com/STlxx-lin/asset-tickets-tauri"
 
 [lib]
 # Tauri 约定：library 名以 _lib 结尾，避免 Windows 上 bin 与 lib 同名冲突

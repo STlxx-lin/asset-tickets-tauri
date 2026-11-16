@@ -1,5 +1,12 @@
 # 素材工单管理系统 · Tauri 2 重构版
 
+[![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app/)
+[![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=white)](https://react.dev/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![Rust](https://img.shields.io/badge/Rust-1.90-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Quality gate](https://img.shields.io/badge/npm%20run%20verify-6%2F6-brightgreen.svg)](OPTIMIZATION.md)
+
 原项目是 PySide6 桌面端：[STlxx-lin/asset-tickets](https://github.com/STlxx-lin/asset-tickets)。本仓库是它的
 Tauri 2 重构版，**Python 版一行未改**，仍可继续用原仓库维护旧版。
 
@@ -440,3 +447,18 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 
 本仓库只包含 Tauri 端，不涉及 Python 版代码；需要旧版时直接使用
 [STlxx-lin/asset-tickets](https://github.com/STlxx-lin/asset-tickets)。
+
+## 九、验证与质量门
+
+全部检查收敛成几条 npm script，任何一步非零即整体失败：
+
+| 命令 | 覆盖 | 需要 |
+| --- | --- | --- |
+| `npm run verify` | 类型检查 / Biome / 构建 / cargo check / clippy pedantic / 全量测试（6 项） | 无 |
+| `npm run verify:fast` | 跳过构建与测试，只跑静态检查（4 项） | 无 |
+| `npm run verify:full` | 再追加临时 MariaDB 集成测试与验收工单 | 首次联网下载 ~90 MB |
+| `npm run verify:ui` | 再追加关键 UI 回归（自带离线 dev server） | msedge |
+| `npm run test:ui` | 只跑 6 个 UI 脚本 | msedge |
+
+当前基线：Rust **404 passed / 0 failed**（11 个二进制）、clippy pedantic **0**、UI 回归 **6/6**。
+细节与踩坑记录见 [OPTIMIZATION.md](OPTIMIZATION.md)。
