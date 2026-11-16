@@ -103,13 +103,12 @@ npm run tauri build
 
 ### 自动打包（Windows / macOS）
 
-`.github/workflows/desktop-build.yml` 在三种 runner 上各出一个安装包：
+`.github/workflows/desktop-build.yml` 在两种 runner 上各出一个安装包：
 
 | 平台 | runner | 产物 | 说明 |
 | --- | --- | --- | --- |
 | Windows x64 | `windows-latest` | `*.exe`（NSIS，当前用户安装） | 平台配置在 `src-tauri/tauri.windows.conf.json` |
-| macOS Apple Silicon | `macos-14` | `*.dmg` | `aarch64-apple-darwin` |
-| macOS Intel | `macos-14` | `*.dmg` | `x86_64-apple-darwin` 交叉编译 |
+| macOS 通用二进制 | `macos-latest` | `*.dmg` | `universal-apple-darwin`，一个包装两种 Mac |
 
 触发方式：
 
