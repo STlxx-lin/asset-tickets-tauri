@@ -1,15 +1,17 @@
 name: desktop-build
 
-# 自动打包：Windows（NSIS 安装包）与 macOS（.app / .dmg，Apple Silicon + Intel）。
+# 自动打包 + 自动发布：Windows（NSIS 安装包）与 macOS（.app / .dmg，Apple Silicon + Intel）。
 #
 # 触发方式：
-#   - 推 v* 标签（如 v2.1.0）→ 打包并创建/更新对应的 GitHub Release
-#   - 往 main 推「改了版本号」的提交 → 只打包，产物留在 Actions 里下载
+#   - 往 main 推「改了版本号」的提交 → 打包；版本号的值真的变了就自动发 Release
 #     （版本号指 package.json / tauri.conf.json / Cargo.toml / config.rs 的 APP_VERSION）
 #   - 手动 workflow_dispatch → 只打包；勾 upload_release 则一并发 Release
 #
-# 版本号改动才会打包：别的提交只跑一个「判断要不要打包」的 job，秒结束。
+# 别的提交只跑一个「判断要不要打包」的 job，秒结束。
 # 四处版本号不一致时打包会直接失败（scripts/check-version.mjs）。
+#
+# 刻意**不**监听 v* 标签：Release 的标签由本工作流创建，标签推送会再触发一次重复打包。
+# 想手动发某个版本，用 workflow_dispatch 勾 upload_release。
 #
 # 配置：Settings → Secrets and variables → Actions
 #   TAURI_SIGNING_PRIVATE_KEY            更新包签名私钥（没有它打不出更新包）
@@ -21,12 +23,11 @@ name: desktop-build
 
 on:
   push:
-    tags: ["v*"]
     branches: [main]
   workflow_dispatch:
     inputs:
       upload_release:
-        description: "创建或更新 GitHub Release（需已存在同名标签）"
+        description: "创建或更新当前版本的 GitHub Release"
         type: boolean
         default: false
 
@@ -42,14 +43,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # 先判断这次要不要真打包：只有版本号变了（或推标签 / 手动触发）才往下走。
-  # 用 job 而不是 on.push.paths，是因为 paths 过滤对标签推送不生效，
-  # 会把「推标签必打包」这条老路弄丢。
+  # 先判断这次要不要打包、要不要发布。
+  #   build   ：版本号文件被动过，或手动触发
+  #   publish ：版本号的值真的变了，且这个版本还没有 Release；或手动触发勾了 upload_release
+  # 用 job 而不是 on.push.paths，是因为 paths 过滤表达不了「值变了没有」这层判断。
   changes:
-    name: 判断是否需要打包
+    name: 判断是否需要打包与发布
     runs-on: ubuntu-latest
     outputs:
       build: ${{ steps.decide.outputs.build }}
+      publish: ${{ steps.decide.outputs.publish }}
+      version: ${{ steps.decide.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,17 +65,33 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
+          UPLOAD_RELEASE: ${{ inputs.upload_release }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "push" ] || [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+          VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "当前版本 ${VER}"
+
+          # 手动触发：打包照做，发布只看有没有勾
+          if [ "${{ github.event_name }}" != "push" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"
+            if [ "${UPLOAD_RELEASE}" = "true" ]; then
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "publish=false" >> "$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
-          # 新分支 / 强推：before 是全 0，无从比较，按要打包处理
-          if [ -z "${BEFORE}" ] || [ "${BEFORE}" = "0000000000000000000000000000000000000000" ]; then
+
+          # 新分支 / 强推：before 不可用。只打包不发布——无从判断版本变没变，别误发
+          if [ -z "${BEFORE}" ] || [ "${BEFORE}" = "0000000000000000000000000000000000000000" ] \
+             || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
           if git diff --name-only "${BEFORE}" "${AFTER}" -- \
                package.json \
                src-tauri/tauri.conf.json \
@@ -80,6 +100,24 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          # 只动了版本号文件不等于发了新版本：值没变就只打包不发布
+          OLD=$(git show "${BEFORE}:src-tauri/tauri.conf.json" 2>/dev/null \
+            | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(JSON.parse(s).version)}catch{}})" \
+            || true)
+          echo "推送前版本 ${OLD:-（读不到）}"
+          if [ "${OLD}" = "${VER}" ]; then
+            echo "版本号没变，只打包不发布"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # 同一个版本不重复发：重推、改脚本都会走到这里
+          if gh release view "v${VER}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "v${VER} 已有 Release，跳过发布"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
       - name: 版本号四处是否一致
@@ -210,7 +248,7 @@ jobs:
   release:
     name: 发布到 GitHub Release
     needs: [changes, build]
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.upload_release
+    if: needs.changes.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -232,19 +270,23 @@ jobs:
       # 客户端按「镜像 → 官方」顺序试，两份都发才既快又有兜底。
       - name: 生成更新 manifest
         shell: bash
+        env:
+          VERSION: ${{ needs.changes.outputs.version }}
         run: |
           set -euo pipefail
-          VER=$(node -p "require('./src-tauri/tauri.conf.json').version")
           node scripts/make-update-manifest.mjs \
             --dir dist-artifacts \
-            --tag "${GITHUB_REF_NAME}" \
-            --version "${VER}"
+            --tag "v${VERSION}" \
+            --version "${VERSION}"
 
+      # 标签由 Release 创建（指向本次推送的提交），不需要先 git push 标签：
+      # 工作流不监听标签，所以不会自己触发自己。
       - name: 创建或更新 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          name: ${{ github.ref_name }}
+          tag_name: v${{ needs.changes.outputs.version }}
+          name: v${{ needs.changes.outputs.version }}
+          target_commitish: ${{ github.sha }}
           draft: false
           generate_release_notes: true
           fail_on_unmatched_files: false
