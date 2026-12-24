@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// Tauri 版独立版本线（v2.x，高于 Python 老版 v1.x，共用同一张版本表时不会被误判过期）。
 /// 发布新 Tauri 版时同步升这里 + package.json + tauri.conf.json + Cargo.toml。
-pub const APP_VERSION: &str = "v2.2.0";
+pub const APP_VERSION: &str = "v2.2.1";
 
 /// 默认角色：唯一来源，与 `database.DEFAULT_ROLES` 保持一致。
 pub const DEFAULT_ROLES: [&str; 9] = [
