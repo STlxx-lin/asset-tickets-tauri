@@ -1,6 +1,7 @@
 import { RiDownloadCloud2Line, RiErrorWarningLine, RiInformationLine } from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
 import { useUpdater } from "../lib/useUpdater";
+import { updateProgressText } from "../lib/format";
 
 /**
  * 设置页「软件更新」：手动检查、下载安装。
@@ -9,7 +10,7 @@ import { useUpdater } from "../lib/useUpdater";
  * 排查「为什么下载慢」时一眼能看出走的是哪条路。
  */
 export function UpdatePanel() {
-  const { checking, installing, result, error, progress, check, install } = useUpdater(false);
+  const { checking, installing, result, error, progress, speed, check, install } = useUpdater(false);
 
   const percent =
     progress?.total && progress.total > 0
@@ -59,9 +60,7 @@ export function UpdatePanel() {
             />
           </div>
           <div className="text-xs text-text-secondary">
-            {percent == null
-              ? "正在下载更新包..."
-              : `正在下载更新包 ${percent}%（${(progress?.downloaded ?? 0) / 1024 / 1024 < 1 ? "<1" : Math.round((progress?.downloaded ?? 0) / 1024 / 1024)} MiB）`}
+            {updateProgressText(progress, percent, speed)}
           </div>
         </div>
       ) : null}

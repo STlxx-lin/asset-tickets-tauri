@@ -33,3 +33,19 @@ export function extractOrderIdFromLog(log: {
   const m = details.match(/工单(?:ID)?[=：:]\s*([A-Za-z0-9_-]+)/);
   return m ? m[1] : null;
 }
+
+/** 更新下载进度文案：百分比 + 已下/总大小 + 速度（速度拿不到时省略）。 */
+export function updateProgressText(
+  progress: { downloaded: number; total: number | null } | null,
+  percent: number | null,
+  speed: number | null,
+): Text {
+  if (!progress) return "正在准备下载…";
+  const size =
+    progress.total != null
+      ? `${formatSize(progress.downloaded)} / ${formatSize(progress.total)}`
+      : formatSize(progress.downloaded);
+  const rate = speed != null && speed > 0 ? ` · ${formatSize(speed)}/s` : "";
+  const pct = percent == null ? "" : `${percent}% · `;
+  return `正在下载 ${pct}${size}${rate}`;
+}

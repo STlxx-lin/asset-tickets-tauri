@@ -1,6 +1,6 @@
 [package]
 name = "workorder-desktop"
-version = "2.2.1"
+version = "2.2.2"
 description = "素材工单管理系统 · Tauri 2 重构版"
 edition = "2021"
 rust-version = "1.90"
@@ -33,10 +33,12 @@ sqlx = { version = "0.8", default-features = false, features = [
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "fs", "io-util", "process", "sync"] }
 futures = "0.3"
 # 外部工单系统同步与机器人通知：rustls（不依赖系统 OpenSSL），只走白名单主机
+# stream：更新包自己分段下载时要按 chunk 读响应体（bytes_stream）
 reqwest = { version = "0.12", default-features = false, features = [
   "json",
   "rustls-tls",
   "charset",
+  "stream",
 ] }
 base64 = "0.22"
 url = "2"

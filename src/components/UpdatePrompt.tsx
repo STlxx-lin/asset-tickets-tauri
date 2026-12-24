@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Button } from "@/components/base/buttons/button";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/modal/modal";
 import { useUpdater } from "../lib/useUpdater";
+import { updateProgressText } from "../lib/format";
 
 /**
  * 启动时的一次更新提示：有新版本才弹，没有就当它不存在。
@@ -10,7 +11,7 @@ import { useUpdater } from "../lib/useUpdater";
  * 想看具体原因去设置页点「检查更新」。
  */
 export function UpdatePrompt() {
-  const { result, installing, progress, install } = useUpdater(true);
+  const { result, installing, progress, speed, install } = useUpdater(true);
   const [dismissed, setDismissed] = useState(false);
 
   if (!result?.available || dismissed) return null;
@@ -52,7 +53,7 @@ export function UpdatePrompt() {
                   />
                 </div>
                 <div className="text-xs text-text-secondary">
-                  {percent == null ? "正在下载更新包..." : `正在下载更新包 ${percent}%`}
+                  {updateProgressText(progress, percent, speed)}
                 </div>
               </div>
             ) : null}
