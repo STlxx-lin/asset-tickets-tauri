@@ -49,18 +49,32 @@ async function main() {
   const outDir = path.resolve(arg("out", dir));
   const notes = arg("notes", process.env.RELEASE_NOTES ?? `版本 ${version}`);
 
-  const entries = await fs.readdir(dir);
-  const files = entries.filter((name) => !name.endsWith(".sig"));
+  // 递归找：upload-artifact 会保留目录结构（release/bundle/nsis/… 之类），
+  // 只看顶层会漏掉全部产物。Release 资产是平的，所以 URL 用文件名而不是相对路径。
+  const all = [];
+  const walk = async (current) => {
+    for (const entry of await fs.readdir(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full);
+      } else {
+        all.push(full);
+      }
+    }
+  };
+  await walk(dir);
+  const byBaseName = new Map(all.map((file) => [path.basename(file), file]));
 
   /** 找一个产物及其签名；签名缺失就报错。 */
   async function pick(matcher, label) {
-    const name = files.find((file) => matcher.test(file));
+    const name = [...byBaseName.keys()].find((file) => matcher.test(file));
     if (!name) return null;
     const sigName = `${name}.sig`;
-    if (!entries.includes(sigName)) {
+    const sigPath = byBaseName.get(sigName);
+    if (!sigPath) {
       throw new Error(`${label} 缺少签名文件：${sigName}`);
     }
-    const signature = (await fs.readFile(path.join(dir, sigName), "utf8")).trim();
+    const signature = (await fs.readFile(sigPath, "utf8")).trim();
     if (!signature) throw new Error(`${label} 的签名文件是空的：${sigName}`);
     return { name, signature };
   }
