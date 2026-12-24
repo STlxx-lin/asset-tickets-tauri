@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// Tauri 版独立版本线（v2.x，高于 Python 老版 v1.x，共用同一张版本表时不会被误判过期）。
 /// 发布新 Tauri 版时同步升这里 + package.json + tauri.conf.json + Cargo.toml。
-pub const APP_VERSION: &str = "v2.1.0";
+pub const APP_VERSION: &str = "v2.2.0";
 
 /// 默认角色：唯一来源，与 `database.DEFAULT_ROLES` 保持一致。
 pub const DEFAULT_ROLES: [&str; 9] = [
@@ -140,13 +140,19 @@ impl AppConfig {
                 .or_else(|| env_values.get(key).cloned())
                 .unwrap_or_default()
         };
-        // 数据库选库：显式指定 > DB_SWITCH 环境变量 > 编译期默认（db2 = cs1）
+        // 数据库选库：显式指定 > DB_SWITCH 环境变量 > .env 里的 DB_SWITCH > 编译期默认（db2 = cs1）
         let switch = override_switch
             .map(str::to_string)
             .or_else(|| {
                 std::env::var("DB_SWITCH")
                     .ok()
                     .filter(|v| DbTarget::find(v).is_some())
+            })
+            .or_else(|| {
+                env_values
+                    .get("DB_SWITCH")
+                    .filter(|v| DbTarget::find(v).is_some())
+                    .cloned()
             })
             .unwrap_or_else(|| DB_SWITCH.to_string());
         let target = DbTarget::find(&switch).unwrap_or_else(DbTarget::default_target);
@@ -155,15 +161,16 @@ impl AppConfig {
             db_pw_key: target.pw_key.to_string(),
             pw: get("ADMIN_PASSWORD"),
             api_token: get("API_TOKEN"),
-            // 仅允许通过 DB_HOST/DB_PORT 覆盖（联调测试库用），默认仍是内网地址。
-            db_host: std::env::var("DB_HOST")
-                .ok()
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| DB_HOST.to_string()),
-            db_port: std::env::var("DB_PORT")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(DB_PORT),
+            // 地址与端口允许从 .env 覆盖（安装包不再带 .env，首次启动由配置页写入）。
+            db_host: {
+                let host = get("DB_HOST");
+                if host.trim().is_empty() {
+                    DB_HOST.to_string()
+                } else {
+                    host.trim().to_string()
+                }
+            },
+            db_port: get("DB_PORT").trim().parse().ok().unwrap_or(DB_PORT),
             db_name: target.name.to_string(),
             db_user: target.user.to_string(),
             db_switch: target.switch.to_string(),
@@ -305,6 +312,81 @@ pub fn parse_env_text(text: &str) -> HashMap<String, String> {
         map.insert(key.to_string(), value.to_string());
     }
     map
+}
+
+/// 读一个普通设置项：环境变量 > 凭据管理器 > `.env`；空值视为未配置。
+pub fn setting(key: &str) -> Option<String> {
+    let value = read_secret(key);
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// 用户级配置落点：`%APPDATA%/素材工单系统/.env`。
+///
+/// 安装包不再带 `.env`，首次启动由配置页写这里：per-user 安装后 exe 目录可能写不进去，
+/// 而用户目录既可写，又不会被后续更新覆盖。
+pub fn user_env_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|appdata| Path::new(&appdata).join("素材工单系统").join(".env"))
+}
+
+/// 写配置时用哪个文件：已有 `.env` 就地改写（尊重运维原来的落点），否则写到用户目录。
+pub fn effective_env_path() -> Option<PathBuf> {
+    locate_env().1.or_else(user_env_path)
+}
+
+/// 把若干键写进 `.env`：命中的键就地替换，其余行（含注释）原样保留，缺的键追加到末尾。
+///
+/// 值里带换行或双引号时直接拒绝：`parse_env_text` 只剥外层引号、不做转义，
+/// 写进去也读不回来，与其埋一个「改了不生效」的坑，不如当场报错。
+pub fn write_env_values(path: &Path, updates: &[(String, String)]) -> Result<(), String> {
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let mut written: Vec<bool> = vec![false; updates.len()];
+    let mut lines: Vec<String> = Vec::new();
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        let hit = updates.iter().enumerate().find(|(_, (key, _))| {
+            trimmed
+                .split_once('=')
+                .is_some_and(|(name, _)| name.trim() == key.as_str())
+        });
+        match hit {
+            Some((index, (key, value))) => {
+                lines.push(format!("{key}={}", format_env_value(value)?));
+                written[index] = true;
+            }
+            None => lines.push(line.to_string()),
+        }
+    }
+    for (index, (key, value)) in updates.iter().enumerate() {
+        if !written[index] {
+            lines.push(format!("{key}={}", format_env_value(value)?));
+        }
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("创建配置目录失败（{}）：{err}", parent.display()))?;
+    }
+    std::fs::write(path, text)
+        .map_err(|err| format!("写入配置失败（{}）：{err}", path.display()))
+}
+
+/// `.env` 的值：首尾带空格时用双引号包住（读回来不会被 trim 掉），其余原样写。
+fn format_env_value(value: &str) -> Result<String, String> {
+    if value.contains(['\n', '\r', '"']) {
+        return Err(String::from("配置值不能包含换行或双引号"));
+    }
+    if value.is_empty() || value.trim() != value {
+        Ok(format!("\"{value}\""))
+    } else {
+        Ok(value.to_string())
+    }
 }
 
 /// 定时安全比较，等价于 Python 的 `hmac.compare_digest`。

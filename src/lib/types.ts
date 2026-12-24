@@ -347,3 +347,66 @@ export function stockTotal(stock: NodeStock | undefined | null): number {
   if (!stock) return 0;
   return (stock.image_count ?? 0) + (stock.video_count ?? 0) + (stock.other_count ?? 0);
 }
+
+/** 关键配置页：一个可填密码的库（Rust `commands::setup::SetupTargetView`）。 */
+export interface SetupTargetView {
+  switch: string;
+  label: string;
+  name: string;
+  user: string;
+  /** 是否生产库：前端据此给出显式警告。 */
+  prod: boolean;
+  /** 该库密码对应的 `.env` 键名（`DB1_PASSWORD` / `DB2_PASSWORD`）。 */
+  pw_key: string;
+  password_configured: boolean;
+}
+
+/** 关键配置页初始状态：只回「有没有」，绝不回配置值。 */
+export interface SetupStatus {
+  /** 当前库没有密码时为 true：启动直接进配置页。 */
+  needs_setup: boolean;
+  missing: string[];
+  env_path: string;
+  env_exists: boolean;
+  db_host: string;
+  db_port: number;
+  db_switch: string;
+  admin_password_set: boolean;
+  api_token_set: boolean;
+  targets: SetupTargetView[];
+}
+
+/** 保存关键配置的入参；密码类字段留空表示保持原样。 */
+export interface SetupArgs {
+  db_host: string;
+  db_port: number;
+  db_switch: string;
+  db1_password?: string;
+  db2_password?: string;
+  admin_password?: string;
+  api_token?: string;
+}
+
+/** 保存结果：`ok=false` 时配置已经写进去了，只是数据库连不上。 */
+export interface SetupOutcome {
+  ok: boolean;
+  message: string;
+  env_path: string;
+  connect_error: string | null;
+}
+
+/** 更新检查结果（Rust `commands::update::UpdateCheck`）。 */
+export interface UpdateCheck {
+  available: boolean;
+  current_version: string;
+  version: string | null;
+  notes: string | null;
+  /** 实际命中的更新地址（排查走的是镜像还是官方时用）。 */
+  endpoint: string | null;
+}
+
+/** 下载进度（`update://progress` 事件载荷）。 */
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+}

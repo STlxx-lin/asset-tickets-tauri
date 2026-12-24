@@ -21,6 +21,8 @@ import { SearchField } from "@/components/base/search-field/search-field";
 import { Select, SelectItem } from "@/components/base/select/select";
 import { Switch } from "@/components/base/switch/switch";
 import { Tabs, TabList, Tab, TabPanel } from "@/components/base/tabs/tabs";
+import { UpdatePanel } from "../components/UpdatePanel";
+import { SetupForm } from "./SetupScreen";
 import { cx } from "@/utils/cx";
 import {
   settingsAdminPasswordStatus,
@@ -852,6 +854,8 @@ export function SettingsCenter({ adminToken }: { adminToken: number }) {
           <Tab id="notifications">通知配置</Tab>
           <Tab id="features">功能设置</Tab>
           <Tab id="security">安全设置</Tab>
+          <Tab id="connection">连接配置</Tab>
+          <Tab id="update">软件更新</Tab>
         </TabList>
 
         <TabPanel id="roles" className="min-h-0 flex-1">
@@ -1029,6 +1033,21 @@ export function SettingsCenter({ adminToken }: { adminToken: number }) {
         <TabPanel id="security" className="min-h-0 flex-1">
           <div className="max-w-2xl space-y-4 pb-4">
             <AdminPasswordPanel adminToken={adminToken} onFlash={flash} />
+          </div>
+        </TabPanel>
+
+        <TabPanel id="connection" className="min-h-0 flex-1">
+          <div className="max-w-2xl space-y-4 pb-4">
+            <section className="space-y-3 rounded-xl border border-separator-border bg-background-primary-default p-5">
+              <div className="text-sm font-medium text-text-primary">连接配置</div>
+              <SetupForm compact />
+            </section>
+          </div>
+        </TabPanel>
+
+        <TabPanel id="update" className="min-h-0 flex-1">
+          <div className="max-w-2xl space-y-4 pb-4">
+            <UpdatePanel />
           </div>
         </TabPanel>
       </Tabs>

@@ -1,6 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "targets": ["nsis"]
+    "targets": ["nsis"],
+    "resources": {
+      "resources/ffmpeg/ffmpeg.exe": "resources/ffmpeg/ffmpeg.exe",
+      "resources/ffmpeg/LICENSE.txt": "resources/ffmpeg/LICENSE.txt"
+    }
   }
 }

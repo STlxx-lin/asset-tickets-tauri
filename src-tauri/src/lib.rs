@@ -66,6 +66,9 @@ pub fn run() {
         .plugin(log_plugin)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // 更新端点与公钥来自 tauri.conf.json 的 plugins.updater；实际检查/安装走
+        // commands::update（端点可被 WMS_UPDATE_ENDPOINTS 覆盖），不走插件自带命令。
+        .plugin(tauri_plugin_updater::Builder::new().build())
         // `setup_app` 自己恒成功，这里只把它的签名适配成 Tauri 要求的 Result
         .setup(|app| {
             setup_app(app);
@@ -126,6 +129,11 @@ pub fn run() {
             commands::shell::nas_readonly_status,
             commands::shell::client_log,
             commands::shell::version_gate,
+            commands::setup::setup_status,
+            commands::setup::setup_save,
+            commands::setup::app_restart,
+            commands::update::update_check,
+            commands::update::update_install,
         ])
         .run(tauri::generate_context!())
         .expect("启动 Tauri 应用失败");

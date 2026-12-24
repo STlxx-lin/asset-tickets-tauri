@@ -31,5 +31,8 @@ devlogs2/
 # 真库集成测试的本地 MariaDB（约 500 MB 解压后，缓存 + datadir 都不提交）
 .it-db/
 
+# 构建期下载的 ffmpeg（约 106 MB，由 scripts/fetch-ffmpeg.mjs 拉取，不进仓库）
+src-tauri/resources/ffmpeg/ffmpeg.exe
+
 # 临时调试脚本（本机 CDP 探针，不进仓库）
 scripts/_probe-*.mjs

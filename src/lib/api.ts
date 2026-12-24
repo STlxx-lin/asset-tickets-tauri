@@ -19,6 +19,10 @@ import type {
   ProcessOutcome,
   ReviewFeedback,
   SettingsSnapshot,
+  SetupArgs,
+  SetupOutcome,
+  SetupStatus,
+  UpdateCheck,
   UserFilter,
   VersionGate,
   WorkOrderDetail,
@@ -708,4 +712,31 @@ export function sendProbe(message: Text): void {
     return;
   }
   invoke("client_log", { level: "info", message: `PROBE ${message}` }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- 关键配置 / 自动更新
+
+/** 关键配置页初始状态（不需要管理员会话：启动时就要能读）。 */
+export function setupStatus(): Promise<SetupStatus> {
+  return call<SetupStatus>("setup_status");
+}
+
+/** 写入关键配置并探测数据库连接；生效需要重启（`appRestart`）。 */
+export function setupSave(args: SetupArgs): Promise<SetupOutcome> {
+  return call<SetupOutcome>("setup_save", { args });
+}
+
+/** 重启应用让新配置生效（Rust 侧不会返回）。 */
+export function appRestart(): Promise<void> {
+  return call<void>("app_restart");
+}
+
+/** 检查更新：内置镜像优先、官方兜底，全部端点失败才抛错。 */
+export function updateCheck(): Promise<UpdateCheck> {
+  return call<UpdateCheck>("update_check");
+}
+
+/** 下载并安装更新，装完自动重启。进度走 `update://progress` 事件。 */
+export function updateInstall(): Promise<void> {
+  return call<void>("update_install");
 }

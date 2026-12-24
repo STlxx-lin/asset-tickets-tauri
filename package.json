@@ -1,6 +1,6 @@
 {
   "name": "workorder-desktop",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "素材工单管理系统 · Tauri 2 + BoardUI 重构版（骨架 + 仪表盘 + 只读详情）",
   "scripts": {
     "dev": "vite",
@@ -12,7 +12,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
+    "fetch:ffmpeg": "node scripts/fetch-ffmpeg.mjs",
+    "tauri:build": "npm run fetch:ffmpeg && tauri build",
     "boardui:add": "boardui add",
     "perf:guard": "node scripts/perf-guard.mjs",
     "test:db:it": "node scripts/it-db.mjs",
@@ -28,12 +29,19 @@
     "url": "git+https://github.com/STlxx-lin/asset-tickets-tauri.git"
   },
   "homepage": "https://github.com/STlxx-lin/asset-tickets-tauri#readme",
-  "keywords": ["tauri", "react", "typescript", "rust", "work-order"],
+  "keywords": [
+    "tauri",
+    "react",
+    "typescript",
+    "rust",
+    "work-order"
+  ],
   "private": true,
   "dependencies": {
     "@internationalized/date": "^3.12.4",
     "@tauri-apps/plugin-dialog": "^2.8.4",
     "@tauri-apps/plugin-opener": "^2.7.2",
+    "@tauri-apps/plugin-updater": "^2.14.1",
     "motion": "^12.43.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

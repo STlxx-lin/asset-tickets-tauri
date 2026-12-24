@@ -1,6 +1,6 @@
 [package]
 name = "workorder-desktop"
-version = "2.1.0"
+version = "2.2.0"
 description = "素材工单管理系统 · Tauri 2 重构版"
 edition = "2021"
 rust-version = "1.90"
@@ -46,6 +46,7 @@ hmac = "0.12"
 log = "0.4"
 if-addrs = "0.13"
 tauri-plugin-log = "2"
+tauri-plugin-updater = "2.14.1"
 # 每个平台只启用对应的系统凭据库后端：windows-native 在 macOS 上会缺
 # macos 后端而静默降级成 mock（凭据读不到），反之亦然。
 [target.'cfg(windows)'.dependencies]

@@ -1,7 +1,9 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
-import { bootstrap } from "./lib/api";
+import { bootstrap, setupStatus } from "./lib/api";
 import type { BootstrapResponse, Session } from "./lib/types";
 import { BootScreen } from "./screens/BootScreen";
+import { SetupScreen } from "./screens/SetupScreen";
+import { UpdatePrompt } from "./components/UpdatePrompt";
 
 // 启动页留在首屏包里（装载阶段必须立刻可渲染）；
 // 角色选择与工作台体积大，进入对应阶段时才拉取。
@@ -37,6 +39,23 @@ export default function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  // null = 还没读到；true = 缺关键配置，先进配置页，不去撞一次数据库连接失败。
+  const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setupStatus()
+      .then((status) => {
+        if (alive) setNeedsSetup(status.needs_setup);
+      })
+      // 读不到配置状态就按「已配置」处理：让启动页照常给出它自己的错误，别把入口堵死。
+      .catch(() => {
+        if (alive) setNeedsSetup(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     setPhase("boot");
@@ -51,11 +70,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (needsSetup !== false) return;
     // reloadKey 只作「重新拉取」触发器：注销后要让角色/部门重新读库，
     // 但取值本身不参与请求内容，这里显式读一次以声明依赖。
     void reloadKey;
     void load();
-  }, [load, reloadKey]);
+  }, [load, reloadKey, needsSetup]);
 
   const handleEnter = useCallback((next: Session) => {
     setSession(next);
@@ -69,6 +89,10 @@ export default function App() {
   }, []);
 
   const content = useMemo(() => {
+    // 缺关键配置：先填配置（写完会重启），不去撞数据库连接失败。
+    if (needsSetup) {
+      return <SetupScreen />;
+    }
     // 版本闸门：数据库里的最新版本高于本构建时阻断进入（与 Python 版强制退出对齐）。
     if (boot?.latest_version != null && versionGt(boot.latest_version, boot.app_version)) {
       return (
@@ -94,7 +118,7 @@ export default function App() {
       return <DashboardScreen boot={boot} session={session} onLogout={handleLogout} />;
     }
     return <BootScreen data={boot} error={bootError} onRetry={() => setReloadKey((k) => k + 1)} />;
-  }, [phase, boot, bootError, session, handleEnter, handleLogout]);
+  }, [phase, boot, bootError, session, handleEnter, handleLogout, needsSetup]);
 
   return (
     <div className="h-full w-full overflow-hidden bg-background-full">
@@ -104,6 +128,8 @@ export default function App() {
       >
         {content}
       </Suspense>
+      {/* 启动时查一次更新：有新版本才弹窗，缺配置时不查（先把配置填了） */}
+      {needsSetup === false ? <UpdatePrompt /> : null}
     </div>
   );
 }
