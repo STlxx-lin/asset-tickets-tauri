@@ -130,6 +130,7 @@ pub fn run() {
             commands::shell::client_log,
             commands::shell::version_gate,
             commands::setup::setup_status,
+            commands::setup::setup_fetch,
             commands::setup::setup_save,
             commands::setup::app_restart,
             commands::update::update_check,

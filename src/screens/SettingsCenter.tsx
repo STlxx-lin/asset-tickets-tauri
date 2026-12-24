@@ -22,7 +22,7 @@ import { Select, SelectItem } from "@/components/base/select/select";
 import { Switch } from "@/components/base/switch/switch";
 import { Tabs, TabList, Tab, TabPanel } from "@/components/base/tabs/tabs";
 import { UpdatePanel } from "../components/UpdatePanel";
-import { SetupForm } from "./SetupScreen";
+import { SetupFetchForm, SetupForm } from "./SetupScreen";
 import { cx } from "@/utils/cx";
 import {
   settingsAdminPasswordStatus,
@@ -1040,7 +1040,15 @@ export function SettingsCenter({ adminToken }: { adminToken: number }) {
           <div className="max-w-2xl space-y-4 pb-4">
             <section className="space-y-3 rounded-xl border border-separator-border bg-background-primary-default p-5">
               <div className="text-sm font-medium text-text-primary">连接配置</div>
-              <SetupForm compact />
+              <SetupFetchForm />
+              <details className="border-t border-separator-border pt-3">
+                <summary className="cursor-pointer text-xs text-text-secondary">
+                  配置地址拉不到？手动填写
+                </summary>
+                <div className="mt-3">
+                  <SetupForm compact />
+                </div>
+              </details>
             </section>
           </div>
         </TabPanel>

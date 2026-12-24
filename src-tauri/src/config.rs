@@ -452,6 +452,51 @@ mod tests {
         assert_eq!(percent_encode("simple-Pass_1.~"), "simple-Pass_1.~");
     }
 
+    /// 写配置：命中的键就地替换，其余行（含注释）原样保留，缺的键追加到末尾。
+    #[test]
+    fn writes_env_values_in_place_and_appends_missing() {
+        let path = std::env::temp_dir().join(format!("wms-env-test-{}.env", std::process::id()));
+        std::fs::write(&path, "# 注释要留着
+DB_HOST=old
+DB2_PASSWORD=old-pw
+").unwrap();
+        let updates = vec![
+            (String::from("DB_HOST"), String::from("192.168.0.54")),
+            (String::from("ADMIN_PASSWORD"), String::from("new-pw")),
+        ];
+        write_env_values(&path, &updates).expect("写入应成功");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# 注释要留着"), "注释不能被抹掉：{text}");
+        assert!(text.contains("DB_HOST=192.168.0.54"), "已有键应就地替换：{text}");
+        assert!(!text.contains("DB_HOST=old"), "旧值不能残留：{text}");
+        assert!(text.contains("DB2_PASSWORD=old-pw"), "没提到的键不能动：{text}");
+        assert!(text.contains("ADMIN_PASSWORD=new-pw"), "缺的键应追加：{text}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 首尾带空格的值要加引号，否则读回来会被 trim 掉（密码里的空格是密码的一部分）。
+    #[test]
+    fn quotes_values_with_surrounding_spaces() {
+        let path = std::env::temp_dir().join(format!("wms-env-quote-{}.env", std::process::id()));
+        let updates = vec![(String::from("DB2_PASSWORD"), String::from(" pw "))];
+        write_env_values(&path, &updates).expect("写入应成功");
+        let parsed = parse_env_file(&path);
+        assert_eq!(parsed.get("DB2_PASSWORD").map(String::as_str), Some(" pw "));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 带换行或双引号的值直接拒绝：读不回来的值写进去只会变成一个查不出的坑。
+    #[test]
+    fn rejects_values_that_cannot_round_trip() {
+        let path = std::env::temp_dir().join(format!("wms-env-bad-{}.env", std::process::id()));
+        let updates = vec![(String::from("DB2_PASSWORD"), String::from("a\"b"))];
+        assert!(write_env_values(&path, &updates).is_err());
+        let updates = vec![(String::from("DB2_PASSWORD"), String::from("a
+b"))];
+        assert!(write_env_values(&path, &updates).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn constant_time_eq_behaves_like_equality() {
         assert!(constant_time_eq("abc", "abc"));

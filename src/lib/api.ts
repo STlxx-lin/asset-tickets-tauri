@@ -721,6 +721,11 @@ export function setupStatus(): Promise<SetupStatus> {
   return call<SetupStatus>("setup_status");
 }
 
+/** 从内网配置地址拉 `.env` 文本写进本机配置并探测连接；生效需要重启。 */
+export function setupFetch(url: Text): Promise<SetupOutcome> {
+  return call<SetupOutcome>("setup_fetch", { args: { url } });
+}
+
 /** 写入关键配置并探测数据库连接；生效需要重启（`appRestart`）。 */
 export function setupSave(args: SetupArgs): Promise<SetupOutcome> {
   return call<SetupOutcome>("setup_save", { args });

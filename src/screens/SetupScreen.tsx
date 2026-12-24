@@ -3,19 +3,131 @@ import { RiErrorWarningLine, RiInformationLine, RiKeyLine } from "@remixicon/rea
 import { Button } from "@/components/base/buttons/button";
 import { Input } from "@/components/base/input/input";
 import { Radio, RadioGroup } from "@/components/base/radio/radio";
-import { appRestart, setupSave, setupStatus } from "../lib/api";
+import { appRestart, setupFetch, setupSave, setupStatus } from "../lib/api";
 import type { SetupOutcome, SetupStatus } from "../lib/types";
 
 /**
- * 关键配置表单：数据库地址 / 端口 / 选库 / 密码 / 管理员密码 / Token。
+ * 手动配置表单：数据库地址 / 端口 / 选库 / 密码 / 管理员密码 / Token。
  *
- * 安装包不再带 `.env`（那里面有生产口令，不能跟着公开仓库的安装包走），
- * 所以这些值由这里写进本机配置文件。密码只写不读：后端只回「有没有配置」，
- * 留空即保持原样。
+ * 这是兜底路径——配置地址拉不到时才用。首选是 {@link SetupFetchForm}：只填一个内网地址，
+ * 配置由那边给，不用在这台机器上敲密码。
  *
+ * 密码只写不读：后端只回「有没有配置」，留空即保持原样。
  * 写完必须重启才生效：配置加载、连接池、媒体服务器都走同一条启动路径，
  * 不做「半新半旧」的热替换。
  */
+
+/**
+ * 首选路径：只填一个内网配置地址，把那边的 `.env` 文本拉回来写进本机。
+ *
+ * 地址返回什么格式：`.env` 文本（`KEY=VALUE`，可带 `#` 注释），与本机 `.env` 同一格式，
+ * 运维把现成的 `.env` 挂到内网 web 上就行。只认 DB_HOST / DB_PORT / DB_SWITCH /
+ * DB1_PASSWORD / DB2_PASSWORD / ADMIN_PASSWORD / API_TOKEN，其余键忽略。
+ *
+ * 密码不回显：后端只回「写进了哪些键」，值不出 Rust 侧。
+ */
+export function SetupFetchForm() {
+  const [url, setUrl] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<SetupOutcome | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setupStatus()
+      .then((data) => {
+        if (alive && data.config_url) setUrl(data.config_url);
+      })
+      .catch(() => {
+        // 读不到状态不影响用：地址手填即可。
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleFetch = useCallback(async () => {
+    if (!url.trim()) {
+      setError("先填配置地址");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await setupFetch(url.trim());
+      setOutcome(result);
+      // 写成功且连得上：直接重启，省掉一次「点确定」。
+      if (result.ok) void appRestart();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [url]);
+
+  return (
+    <div className="space-y-4">
+      <Input
+        label="配置地址"
+        value={url}
+        onChange={setUrl}
+        placeholder="http://192.168.0.10/wms.env"
+        isDisabled={loading}
+      />
+
+      <div className="flex items-start gap-2 text-xs text-text-secondary">
+        <RiInformationLine className="mt-px size-3.5 shrink-0" aria-hidden />
+        <span>
+          地址返回 <bdi className="font-mono">.env</bdi> 文本（<bdi className="font-mono">KEY=VALUE</bdi>
+          ，可带注释）。配置写到本机，不进安装包、不上传；保存后应用会重启。
+          <br />
+          内网明文 http：同一局域网内被抓包就能看到里面的数据库密码，只在公司内网用。
+        </span>
+      </div>
+
+      {error ? (
+        <div className="flex items-start gap-1.5 rounded-lg border border-status-rose-text/40 bg-status-rose-background px-3 py-2 text-xs text-text-error-primary">
+          <RiErrorWarningLine className="mt-px size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 break-all">{error}</span>
+        </div>
+      ) : null}
+
+      {outcome ? (
+        <div
+          className={
+            outcome.ok
+              ? "rounded-lg border border-status-lime-text/40 bg-status-lime-background px-3 py-2 text-xs text-status-lime-text"
+              : "rounded-lg border border-status-amber-text/40 bg-status-amber-background px-3 py-2 text-xs text-status-amber-text"
+          }
+        >
+          <div>{outcome.message}</div>
+          {outcome.received.length ? (
+            <div className="mt-1 break-all">写入了：{outcome.received.join("、")}</div>
+          ) : null}
+          {outcome.connect_error ? <div className="mt-1">原因：{outcome.connect_error}</div> : null}
+          {outcome.ok ? null : (
+            <div className="mt-2">
+              <Button variant="secondary" size="small" onClick={() => void appRestart()}>
+                仍然重启
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : null}
+
+      <div className="flex items-center gap-2">
+        <Button variant="primary" size="small" disabled={busy || loading} onClick={() => void handleFetch()}>
+          {busy ? "获取中…" : "获取配置并重启"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function SetupForm({ compact = false }: { compact?: boolean }) {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -242,14 +354,23 @@ export function SetupScreen() {
           <div>
             <div className="text-lg font-medium tracking-wide text-text-primary">首次配置</div>
             <div className="mt-1 text-xs text-text-secondary">
-              这台机器还没有数据库与管理员密码，填一次就好
+              填一个内网配置地址，数据库与管理员密码从那里取
             </div>
           </div>
         </div>
 
         <div className="mt-6">
-          <SetupForm />
+          <SetupFetchForm />
         </div>
+
+        <details className="mt-6 border-t border-separator-border pt-4">
+          <summary className="cursor-pointer text-xs text-text-secondary">
+            配置地址拉不到？手动填写
+          </summary>
+          <div className="mt-4">
+            <SetupForm compact />
+          </div>
+        </details>
       </div>
     </div>
   );

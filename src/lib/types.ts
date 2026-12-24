@@ -373,6 +373,8 @@ export interface SetupStatus {
   db_switch: string;
   admin_password_set: boolean;
   api_token_set: boolean;
+  /** 上次用过的配置地址（`WMS_CONFIG_URL`），配置页直接带出来。 */
+  config_url: string | null;
   targets: SetupTargetView[];
 }
 
@@ -393,6 +395,8 @@ export interface SetupOutcome {
   message: string;
   env_path: string;
   connect_error: string | null;
+  /** 本次写进了哪些键（只有键名，没有值）。手动保存时为空。 */
+  received: string[];
 }
 
 /** 更新检查结果（Rust `commands::update::UpdateCheck`）。 */

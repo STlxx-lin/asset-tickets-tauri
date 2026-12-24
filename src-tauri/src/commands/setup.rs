@@ -1,16 +1,41 @@
 //! 关键配置页：安装包不再带 `.env`，数据库地址 / 端口 / 选库 / 密码 / 管理员密码 / Token
 //! 都由这里写进本机配置文件。
 //!
+//! 两条路：
+//!   - `setup_fetch`：只填一个内网配置地址，把那里的 `.env` 文本拉回来写进本机（首选）。
+//!   - `setup_save`：手动逐项填（配置地址拉不到时的兜底）。
+//!
 //! 写完只做「能不能连上」的探测，**不改进程内状态**：生效方式是重启（`app_restart`），
 //! 让配置加载、连接池、媒体服务器都走同一条启动路径，不会出现半新半旧的组合。
 //!
-//! 只回「有没有配置」，绝不回配置值本身——密码写进去之后就不再出 Rust 侧。
+//! 只回「有没有配置 / 收到哪些键」，绝不回配置值本身——密码写进去之后就不再出 Rust 侧。
+
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
+use url::Url;
 
 use crate::config::{self, AppConfig, DbTarget, DB_TARGETS};
 use crate::db;
+
+/// 允许从配置地址拉回来写进本机 `.env` 的键。
+///
+/// 白名单而不是「原样全写」：远端返回什么就往本机配置里塞什么，等于把本机配置面交给对方，
+/// 只认这几个键，其余一律忽略。
+const FETCHABLE_KEYS: [&str; 8] = [
+    "DB_HOST",
+    "DB_PORT",
+    "DB_SWITCH",
+    "DB1_PASSWORD",
+    "DB2_PASSWORD",
+    "ADMIN_PASSWORD",
+    "API_TOKEN",
+    "WMS_CONFIG_URL",
+];
+
+/// 拉配置的超时：内网地址应该秒回，10 秒还连不上就是地址错了。
+const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 一个可填密码的库（配置页渲染用，不含任何密码值）。
 #[derive(Debug, Serialize)]
@@ -46,6 +71,8 @@ pub struct SetupStatus {
     pub db_switch: String,
     pub admin_password_set: bool,
     pub api_token_set: bool,
+    /// 上次用过的配置地址（`WMS_CONFIG_URL`），配置页直接带出来，不用重敲。
+    pub config_url: Option<String>,
     pub targets: Vec<SetupTargetView>,
 }
 
@@ -88,6 +115,7 @@ pub fn setup_status() -> SetupStatus {
         db_switch: cfg.db_switch,
         admin_password_set: !cfg.pw.trim().is_empty(),
         api_token_set: !cfg.api_token.trim().is_empty(),
+        config_url: config::setting("WMS_CONFIG_URL"),
         targets,
     }
 }
@@ -117,6 +145,8 @@ pub struct SetupOutcome {
     pub message: String,
     pub env_path: String,
     pub connect_error: Option<String>,
+    /// 本次写进了哪些键（只有键名，没有值）。手动保存时为空。
+    pub received: Vec<String>,
 }
 
 /// 探测配置能不能连上库（连接 + 必需表齐全）。
@@ -127,6 +157,41 @@ async fn probe(cfg: &AppConfig) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("缺少必需表：{}", missing.join("、")))
+    }
+}
+
+/// 写完配置后的统一收尾：读回配置、缺密码就报缺、能连就探测。
+///
+/// 手动保存与拉取配置共用这一段，两条路的成功/失败口径必须一致。
+async fn finish(env_path: String, received: Vec<String>) -> SetupOutcome {
+    let cfg = AppConfig::load();
+    if cfg.db_pw.trim().is_empty() {
+        return SetupOutcome {
+            ok: false,
+            message: format!(
+                "配置已写入 {env_path}，但当前库 {} 还没有密码",
+                cfg.db_name
+            ),
+            env_path,
+            connect_error: Some(format!("未配置数据库密码（{}）", cfg.db_pw_key)),
+            received,
+        };
+    }
+    match probe(&cfg).await {
+        Ok(()) => SetupOutcome {
+            ok: true,
+            message: format!("配置已写入 {env_path}，数据库连接正常"),
+            env_path,
+            connect_error: None,
+            received,
+        },
+        Err(err) => SetupOutcome {
+            ok: false,
+            message: format!("配置已写入 {env_path}，但数据库连不上"),
+            env_path,
+            connect_error: Some(err),
+            received,
+        },
     }
 }
 
@@ -170,33 +235,106 @@ pub async fn setup_save(args: SetupArgs) -> Result<SetupOutcome, String> {
     config::write_env_values(&path, &updates)?;
 
     let env_path = path.display().to_string();
-    let cfg = AppConfig::load();
-    if cfg.db_pw.trim().is_empty() {
-        return Ok(SetupOutcome {
-            ok: false,
-            message: format!(
-                "配置已写入 {env_path}，但当前库 {} 还没有密码",
-                cfg.db_name
-            ),
-            env_path,
-            connect_error: Some(format!("未配置数据库密码（{}）", cfg.db_pw_key)),
-        });
+    Ok(finish(env_path, Vec::new()).await)
+}
+
+/// 拉取请求：只给一个内网配置地址。
+#[derive(Debug, Deserialize)]
+pub struct SetupFetchArgs {
+    pub url: String,
+}
+
+/// 从配置地址拉 `.env` 文本回来，写进本机配置并探测连接。
+///
+/// 约定：地址返回的是 `.env` 文本（`KEY=VALUE`，可带 `#` 注释），
+/// 与本机 `.env` 同一格式——运维把现成的 `.env` 挂到内网 web 上就行，不用再维护第二套格式。
+///
+/// 只认 [`FETCHABLE_KEYS`] 里的键，其余忽略；值原样写入，不回显给前端。
+/// 传输是内网明文 http：安全性靠网络隔离，见 README 第十节。
+#[tauri::command]
+pub async fn setup_fetch(args: SetupFetchArgs) -> Result<SetupOutcome, String> {
+    let raw = args.url.trim();
+    if raw.is_empty() || raw.contains(char::is_whitespace) {
+        return Err(String::from("配置地址不能为空，也不能包含空格"));
+    }
+    let parsed = Url::parse(raw).map_err(|err| format!("配置地址无效：{err}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(String::from("配置地址必须是 http 或 https"));
+    }
+    if parsed.host_str().is_none() {
+        return Err(String::from("配置地址缺少主机名"));
     }
 
-    match probe(&cfg).await {
-        Ok(()) => Ok(SetupOutcome {
-            ok: true,
-            message: format!("配置已写入 {env_path}，数据库连接正常"),
-            env_path,
-            connect_error: None,
-        }),
-        Err(err) => Ok(SetupOutcome {
-            ok: false,
-            message: format!("配置已写入 {env_path}，但数据库连不上"),
-            env_path,
-            connect_error: Some(err),
-        }),
+    let client = reqwest::Client::builder()
+        .timeout(FETCH_TIMEOUT)
+        .build()
+        .map_err(|err| format!("初始化请求失败：{err}"))?;
+    let response = client
+        .get(parsed.clone())
+        .send()
+        .await
+        .map_err(|err| format!("拉取配置失败（{raw}）：{err}"))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("配置地址返回 HTTP {}（{raw}）", status.as_u16()));
     }
+    let body = response
+        .text()
+        .await
+        .map_err(|err| format!("读取配置内容失败：{err}"))?;
+
+    let fetched = config::parse_env_text(&body);
+    let mut updates = collect_fetchable(&fetched)?;
+    let received: Vec<String> = updates.iter().map(|(key, _)| key.clone()).collect();
+    // 记住地址：下次打开配置页直接带出来，换机器也不用重敲。
+    if !updates.iter().any(|(key, _)| key == "WMS_CONFIG_URL") {
+        updates.push((String::from("WMS_CONFIG_URL"), raw.to_string()));
+    }
+
+    let Some(path) = config::effective_env_path() else {
+        return Err(String::from("无法确定配置路径（缺少 APPDATA 环境变量）"));
+    };
+    config::write_env_values(&path, &updates)?;
+
+    // 只记主机与键名：日志里不出现任何值。
+    log::info!(
+        "已从配置地址 {} 拉取配置，写入 {} 个键：{}",
+        parsed.host_str().unwrap_or("?"),
+        received.len(),
+        received.join(",")
+    );
+
+    let env_path = path.display().to_string();
+    Ok(finish(env_path, received).await)
+}
+
+/// 从拉回来的文本里挑出允许写入的键，并逐个校验值。
+///
+/// 抽成纯函数是为了能脱离网络单测：这段决定了「远端能往本机配置里写什么」，
+/// 值得用测试钉死。
+fn collect_fetchable(
+    fetched: &std::collections::HashMap<String, String>,
+) -> Result<Vec<(String, String)>, String> {
+    let mut updates: Vec<(String, String)> = Vec::new();
+    for key in FETCHABLE_KEYS {
+        let Some(value) = fetched.get(key).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        // 值写进去之前先验一遍：写错的总比不写更难查。
+        if key == "DB_SWITCH" && DbTarget::find(value).is_none() {
+            return Err(format!("配置里的 DB_SWITCH={value} 不是已知数据库"));
+        }
+        if key == "DB_PORT" && value.parse::<u16>().is_err() {
+            return Err(format!("配置里的 DB_PORT={value} 不是有效端口"));
+        }
+        updates.push((key.to_string(), value.clone()));
+    }
+    if updates.is_empty() {
+        return Err(String::from(
+            "配置地址返回的内容里没有可用配置项（需要 .env 文本格式的 KEY=VALUE）",
+        ));
+    }
+    Ok(updates)
 }
 
 /// 重启应用让新配置生效。`AppHandle::restart` 不会返回。
@@ -207,4 +345,62 @@ pub async fn setup_save(args: SetupArgs) -> Result<SetupOutcome, String> {
 pub fn app_restart(app: AppHandle) {
     log::info!("配置变更，重启应用");
     app.restart();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn fetched(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect()
+    }
+
+    /// 白名单之外的键一律不写：远端不该能往本机 `.env` 里塞任意内容。
+    #[test]
+    fn only_whitelisted_keys_are_taken() {
+        let remote = fetched(&[
+            ("DB_HOST", "192.168.0.54"),
+            ("DB2_PASSWORD", "pw2"),
+            ("ADMIN_PASSWORD", "admin"),
+            ("PATH", r"C:\evil"),
+            ("SOMETHING_ELSE", "x"),
+        ]);
+        let updates = collect_fetchable(&remote).expect("应能挑出可写键");
+        let keys: Vec<&str> = updates.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(keys, vec!["DB_HOST", "DB2_PASSWORD", "ADMIN_PASSWORD"]);
+        assert!(!keys.contains(&"PATH"), "白名单外的键不能写进本机配置");
+    }
+
+    /// 空值等于没给：写一个空密码进去只会让启动页报「未配置密码」，不如直接跳过。
+    #[test]
+    fn empty_values_are_skipped() {
+        let remote = fetched(&[("DB_HOST", ""), ("DB2_PASSWORD", "pw2")]);
+        let updates = collect_fetchable(&remote).expect("应能挑出可写键");
+        assert_eq!(updates, vec![(String::from("DB2_PASSWORD"), String::from("pw2"))]);
+    }
+
+    #[test]
+    fn unknown_db_switch_is_rejected() {
+        let remote = fetched(&[("DB_SWITCH", "db9")]);
+        let err = collect_fetchable(&remote).expect_err("未知库标识必须报错");
+        assert!(err.contains("DB_SWITCH"), "错误文案要指明是哪一项：{err}");
+    }
+
+    #[test]
+    fn bad_port_is_rejected() {
+        let remote = fetched(&[("DB_PORT", "not-a-port")]);
+        let err = collect_fetchable(&remote).expect_err("非法端口必须报错");
+        assert!(err.contains("DB_PORT"), "错误文案要指明是哪一项：{err}");
+    }
+
+    #[test]
+    fn text_without_known_keys_is_an_error() {
+        let remote = fetched(&[("HELLO", "world")]);
+        let err = collect_fetchable(&remote).expect_err("没有可用键必须报错");
+        assert!(err.contains("KEY=VALUE"), "错误文案要说明期望格式：{err}");
+    }
 }

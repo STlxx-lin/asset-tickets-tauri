@@ -92,8 +92,9 @@ npm run tauri build
 环境变量优先于文件，Windows 凭据管理器（`scripts/secrets.ps1`）优先于 `.env`。需要的键见 `.env.example`。
 
 **安装包不再带 `.env`**：里面有生产库密码与管理员密码，不能跟着公开仓库的安装包走。
-目标机器第一次启动若缺数据库密码，会直接进「首次配置」页——填数据库地址 / 端口 / 选库 / 密码 / 管理员密码，
-写到 `%APPDATA%\素材工单系统\.env`，保存后重启生效；之后可在「系统设置 → 连接配置」里改。
+目标机器第一次启动若缺数据库密码，会直接进「首次配置」页——**只填一个内网配置地址**，
+客户端把那边的 `.env` 文本拉回来写进 `%APPDATA%\素材工单系统\.env`，探测能连上就重启生效；
+之后可在「系统设置 → 连接配置」里改。配置地址拉不到时，页面上有「手动填写」兜底。
 
 首次连一个新库要先执行 `src-tauri/migrations/` 下的 000–004；`npm run test:db:it` 会自动建临时库并全部跑一遍，
 也可以手工 `mysql -u<user> -p <库名> < src-tauri/migrations/002_status_history_and_version_lock.sql`。
@@ -557,6 +558,11 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 - **发布**：推 `v*` 标签 → CI 打包签名 → 生成 `latest.json` 与 `latest.cn.json` → 上传 Release。
   `latest.cn.json` 由 `scripts/make-update-manifest.mjs` 生成（安装包地址带镜像前缀）；缺 `.sig` 直接失败。
 - **检查更新**：启动时查一次（有新版本才弹窗），或「系统设置 → 软件更新」手动查；设置页会显示实际命中的端点。
-- **首次配置**：安装包不带密钥，缺数据库密码时启动进配置页，写入 `%APPDATA%\素材工单系统\.env`。
+- **首次配置**：安装包不带密钥，缺数据库密码时启动进配置页，**只填一个内网配置地址**：
+  - 地址返回 `.env` 文本（`KEY=VALUE`，可带 `#` 注释）——把现成的 `.env` 挂到内网 web 上即可，不用另维护格式。
+  - 只认 `DB_HOST` / `DB_PORT` / `DB_SWITCH` / `DB1_PASSWORD` / `DB2_PASSWORD` / `ADMIN_PASSWORD` / `API_TOKEN`，
+    其余键一律忽略（远端不能往本机配置里塞任意内容）；`DB_SWITCH` 与 `DB_PORT` 写进去前会校验。
+  - 写进 `%APPDATA%\素材工单系统\.env` 并记住地址（`WMS_CONFIG_URL`），探测能连上就重启；拉不到时可手动填写。
+  - 传输是**内网明文 http**：同一局域网内被抓包就能看到数据库密码，只在公司内网用；要更严就走 https。
 - **ffmpeg**：`scripts/fetch-ffmpeg.mjs` 构建期下载（`FFMPEG_URL` 可指到内网镜像，`FFMPEG_SHA256` 可校验）；
   只有 Windows 打包需要，macOS 走系统 ffmpeg。
