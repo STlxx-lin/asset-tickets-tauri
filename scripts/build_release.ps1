@@ -25,6 +25,7 @@ $root = Split-Path -Parent $PSScriptRoot   # desktop/
 Push-Location $root
 try {
   Write-Host "==> [0/6] 检查 .env 位置" -ForegroundColor Cyan
+  # 安装包不再带 .env（bundle.resources 已移除），这里只防「.env 被前端构建带进 web 资源」。
   $envFiles = Get-ChildItem -Path $root -Filter ".env" -Recurse -File -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -notmatch "node_modules" }
   foreach ($f in $envFiles) {
@@ -33,9 +34,6 @@ try {
     if ($rel -match "^[\\/]dist[\\/]") {
       throw ".env 出现在前端构建输出目录 ($rel)，会被打进 web 资源！请先删除。"
     }
-  }
-  if (-not (Test-Path (Join-Path $root ".env"))) {
-    throw "缺少 desktop/.env：tauri.conf.json 的 bundle.resources 会把它打进安装包（exe 同目录），请先放置 .env。"
   }
 
   if (-not $SkipNpmCi) {
@@ -74,7 +72,7 @@ try {
 
   Write-Host ""
   Write-Host "构建完成。产物位于 src-tauri\target\release\bundle\" -ForegroundColor Green
-  Write-Host "提示：desktop/.env 已随安装包释放到 exe 同目录；如需换库/换密码，改目标机器的 .env 后重启。" -ForegroundColor Green
+  Write-Host "提示：安装包不含 .env。目标机器首次启动会进配置页，填完写到 %APPDATA%\素材工单系统\.env。" -ForegroundColor Green
 } finally {
   Pop-Location
 }

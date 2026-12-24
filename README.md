@@ -88,8 +88,12 @@ npm run tauri build
 
 ### `.env` 放哪里
 
-查找顺序（先命中者胜）：exe 同目录 → macOS `Contents/Resources` → 仓库根目录 → 当前工作目录。
-环境变量优先于文件。需要的键见 `.env.example`。`tauri.conf.json` 的 `bundle.resources` 会把 `desktop/.env` 打进安装包并释放到 exe 同目录（`scripts/build_release.ps1` 会检查它存在）；运维仍可在目标机器上用 exe 同目录或 `%APPDATA%\素材工单系统\.env` 覆盖。
+查找顺序（先命中者胜）：exe 同目录 → macOS `Contents/Resources` → `%APPDATA%\素材工单系统\.env` → 仓库根目录 → 当前工作目录。
+环境变量优先于文件，Windows 凭据管理器（`scripts/secrets.ps1`）优先于 `.env`。需要的键见 `.env.example`。
+
+**安装包不再带 `.env`**：里面有生产库密码与管理员密码，不能跟着公开仓库的安装包走。
+目标机器第一次启动若缺数据库密码，会直接进「首次配置」页——填数据库地址 / 端口 / 选库 / 密码 / 管理员密码，
+写到 `%APPDATA%\素材工单系统\.env`，保存后重启生效；之后可在「系统设置 → 连接配置」里改。
 
 首次连一个新库要先执行 `src-tauri/migrations/` 下的 000–004；`npm run test:db:it` 会自动建临时库并全部跑一遍，
 也可以手工 `mysql -u<user> -p <库名> < src-tauri/migrations/002_status_history_and_version_lock.sql`。
@@ -450,7 +454,7 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 3. `npm run perf:guard` 通过（需先起 `npm run dev`）
 4. 关键 UI 回归通过：`npm run test:ui`（自带离线 dev server，不连库、不碰素材盘；也可 `npm run verify --with-ui` 与其它门禁一起跑）
 5. `WMS_DB_IT=1 cargo test --test db_check_it` 真库检查通过
-6. `.env` 已随安装包释放到 exe 同目录（来源 `desktop/.env`，由 `bundle.resources` 打包）
+6. 安装包**不含** `.env`（`bundle.resources` 已移除该项）：目标机器首次启动走「首次配置」页
 7. 目标库已执行 `migrations/001`（审计表），或进「数据库检查」页点「修复」
 
 当前版本 **v2.2.0**（摄影「上传素材」支持选择本地来源目录，复制进摄影师上传目录后再推进状态）。
@@ -537,3 +541,22 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 
 当前基线：Rust **465 passed / 0 failed**（11 个二进制）、clippy pedantic **0**、UI 回归 **8/8**。
 细节与踩坑记录见 [OPTIMIZATION.md](OPTIMIZATION.md)。
+
+## 十、自动更新与首次配置
+
+更新源是 GitHub Release（仓库已公开）。客户端按顺序试三个端点，先返回有效 release 的胜出：
+
+1. `https://gh-proxy.com/` + `releases/latest/download/latest.cn.json`（镜像下 manifest，镜像下安装包）
+2. `releases/latest/download/latest.cn.json`（官方下 manifest，镜像下安装包）
+3. `releases/latest/download/latest.json`（全走 GitHub 官方）
+
+可用 `.env` / 环境变量的 `WMS_UPDATE_ENDPOINTS`（逗号分隔）整体覆盖，镜像换域名不用重新打包。
+
+- **验签**：安装包用 `tauri.conf.json` → `plugins.updater.pubkey` 验签，镜像只能加速、不能篡改。
+- **签名私钥**：`TAURI_SIGNING_PRIVATE_KEY`（仓库 Actions Secrets）。丢了就再也发不了更新，务必离线备份。
+- **发布**：推 `v*` 标签 → CI 打包签名 → 生成 `latest.json` 与 `latest.cn.json` → 上传 Release。
+  `latest.cn.json` 由 `scripts/make-update-manifest.mjs` 生成（安装包地址带镜像前缀）；缺 `.sig` 直接失败。
+- **检查更新**：启动时查一次（有新版本才弹窗），或「系统设置 → 软件更新」手动查；设置页会显示实际命中的端点。
+- **首次配置**：安装包不带密钥，缺数据库密码时启动进配置页，写入 `%APPDATA%\素材工单系统\.env`。
+- **ffmpeg**：`scripts/fetch-ffmpeg.mjs` 构建期下载（`FFMPEG_URL` 可指到内网镜像，`FFMPEG_SHA256` 可校验）；
+  只有 Windows 打包需要，macOS 走系统 ffmpeg。
