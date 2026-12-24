@@ -6,6 +6,7 @@
 //
 // 用法：
 //   node scripts/fetch-ffmpeg.mjs
+//   node scripts/fetch-ffmpeg.mjs --verify <ffmpeg.exe>   # 只校验已有文件，不下载
 //
 // 环境变量：
 //   FFMPEG_URL      覆盖下载地址（国内镜像 / 内网 NAS 都可以，只要返回 zip）
@@ -93,19 +94,51 @@ async function findFfmpeg(dir) {
   return null;
 }
 
-/** 不执行二进制，只读文件头确认它是 ffmpeg（避免拉到一个 HTML 错误页）。 */
+/** 版本串在文件里的位置不固定（9.1 essentials 构建里在约 88 MiB 处），所以整文件流式扫。 */
+const VERSION_MARKER = "ffmpeg version";
+
+/**
+ * 不执行二进制，只确认它是 Windows 可执行文件且带 ffmpeg 版本串（避免拉到一个 HTML 错误页）。
+ *
+ * 必须扫整个文件：版本串在 PE 的只读数据段里，位置随构建变化——只看文件头会把好文件判成坏的。
+ */
 async function looksLikeFfmpeg(file) {
   const handle = await fs.open(file, "r");
   try {
-    const buf = Buffer.alloc(4 * 1024 * 1024);
-    const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
-    return buf.subarray(0, bytesRead).includes("FFmpeg version");
+    const chunk = Buffer.alloc(1024 * 1024);
+    let carry = "";
+    let headerChecked = false;
+    for (;;) {
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+      if (bytesRead === 0) return false;
+      const buf = chunk.subarray(0, bytesRead);
+      if (!headerChecked) {
+        // PE 可执行文件以 "MZ" 开头；不是就说明下到了错误页
+        if (buf.length < 2 || buf[0] !== 0x4d || buf[1] !== 0x5a) return false;
+        headerChecked = true;
+      }
+      const hay = carry + buf.toString("latin1").toLowerCase();
+      if (hay.includes(VERSION_MARKER)) return true;
+      // 留一段重叠，避免标记正好被块边界切开
+      carry = hay.slice(-(VERSION_MARKER.length - 1));
+    }
   } finally {
     await handle.close();
   }
 }
 
 async function main() {
+  // --verify <文件>：只校验已有文件，不下载。CI 之外想确认手头的 ffmpeg.exe 是不是对的时用。
+  const verifyIndex = process.argv.indexOf("--verify");
+  if (verifyIndex !== -1) {
+    const file = process.argv[verifyIndex + 1];
+    if (!file) throw new Error("用法：node scripts/fetch-ffmpeg.mjs --verify <ffmpeg.exe>");
+    const ok = await looksLikeFfmpeg(path.resolve(file));
+    console.log(`[ffmpeg] ${ok ? "通过" : "不通过"}：${file}`);
+    if (!ok) process.exitCode = 1;
+    return;
+  }
+
   // 只有 Windows 打包会带 ffmpeg.exe（tauri.windows.conf.json 的 resources），macOS 走系统 ffmpeg。
   if (process.platform !== "win32") {
     console.log("[ffmpeg] 非 Windows 平台不需要 ffmpeg.exe，跳过");
