@@ -9,6 +9,7 @@
     "lint": "biome lint .",
     "lint:fix": "biome lint --write .",
     "check": "npm run typecheck && npm run lint",
+    "check:version": "node scripts/check-version.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
