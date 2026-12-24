@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri, updateCheck, updateInstall } from "./api";
 import type { UpdateCheck, UpdateProgress } from "./types";
@@ -33,7 +33,6 @@ export function useUpdater(autoCheck = false): UpdaterApi {
     progress: null,
     speed: null,
   });
-  const lastSample = useRef<{ bytes: number; at: number } | null>(null);
 
   const check = useCallback(async () => {
     setState((prev) => ({ ...prev, checking: true, error: null }));
@@ -50,7 +49,6 @@ export function useUpdater(autoCheck = false): UpdaterApi {
   }, []);
 
   const install = useCallback(async () => {
-    lastSample.current = null;
     setState((prev) => ({ ...prev, installing: true, error: null, progress: null, speed: null }));
     try {
       await updateInstall();
@@ -68,18 +66,10 @@ export function useUpdater(autoCheck = false): UpdaterApi {
   useEffect(() => {
     if (!isTauri) return;
     const pending = listen<UpdateProgress>("update://progress", (event) => {
-      const now = Date.now();
-      const prev = lastSample.current;
-      // 事件是节流过的（约 200ms 一次），够算速度；间隔为 0 时不算，避免除零。
-      const speed =
-        prev && now > prev.at
-          ? Math.max(0, ((event.payload.downloaded - prev.bytes) * 1000) / (now - prev.at))
-          : null;
-      lastSample.current = { bytes: event.payload.downloaded, at: now };
       setState((old) => ({
         ...old,
         progress: event.payload,
-        speed: speed ?? old.speed,
+        speed: event.payload.stage === "download" ? event.payload.speed_bps : null,
       }));
     });
     return () => {

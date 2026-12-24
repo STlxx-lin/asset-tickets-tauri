@@ -34,18 +34,35 @@ export function extractOrderIdFromLog(log: {
   return m ? m[1] : null;
 }
 
-/** 更新下载进度文案：百分比 + 已下/总大小 + 速度（速度拿不到时省略）。 */
+/**
+ * 更新进度文案：测速阶段显示「正在测速 x/y」，下载阶段显示百分比、已下/总大小、速度与节点。
+ * 测速阶段也走这个函数，保证用户一按下按钮立刻能看到反馈，不再只有一句死的 0%。
+ */
 export function updateProgressText(
-  progress: { downloaded: number; total: number | null } | null,
+  progress: {
+    stage: string;
+    downloaded: number;
+    total: number | null;
+    speed_bps: number;
+    node: string;
+    bench_done: number;
+    bench_total: number;
+  } | null,
   percent: number | null,
-  speed: number | null,
 ): Text {
-  if (!progress) return "正在准备下载…";
+  if (!progress) return "正在测速节点…";
+  if (progress.stage === "bench") {
+    const count = progress.bench_total > 0
+      ? ` ${progress.bench_done}/${progress.bench_total}`
+      : "…";
+    return `正在测速加速节点${count}，挑最快的下载`;
+  }
   const size =
     progress.total != null
       ? `${formatSize(progress.downloaded)} / ${formatSize(progress.total)}`
       : formatSize(progress.downloaded);
-  const rate = speed != null && speed > 0 ? ` · ${formatSize(speed)}/s` : "";
+  const speed = progress.speed_bps > 0 ? `${formatSize(progress.speed_bps)}/s` : "";
   const pct = percent == null ? "" : `${percent}% · `;
-  return `正在下载 ${pct}${size}${rate}`;
+  const parts = [size, speed, `节点：${progress.node}`].filter(Boolean);
+  return `正在下载 ${pct}${parts.join(" · ")}`;
 }

@@ -10,7 +10,7 @@ import { updateProgressText } from "../lib/format";
  * 排查「为什么下载慢」时一眼能看出走的是哪条路。
  */
 export function UpdatePanel() {
-  const { checking, installing, result, error, progress, speed, check, install } = useUpdater(false);
+  const { checking, installing, result, error, progress, check, install } = useUpdater(false);
 
   const percent =
     progress?.total && progress.total > 0
@@ -60,7 +60,7 @@ export function UpdatePanel() {
             />
           </div>
           <div className="text-xs text-text-secondary">
-            {updateProgressText(progress, percent, speed)}
+            {updateProgressText(progress, percent)}
           </div>
         </div>
       ) : null}

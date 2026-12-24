@@ -1,6 +1,6 @@
 [package]
 name = "workorder-desktop"
-version = "2.2.3"
+version = "2.2.4"
 description = "素材工单管理系统 · Tauri 2 重构版"
 edition = "2021"
 rust-version = "1.90"

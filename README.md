@@ -558,10 +558,14 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 - **发布**：推 `v*` 标签 → CI 打包签名 → 生成 `latest.json` 与 `latest.cn.json` → 上传 Release。
   `latest.cn.json` 由 `scripts/make-update-manifest.mjs` 生成（安装包地址带镜像前缀）；缺 `.sig` 直接失败。
 - **检查更新**：启动时查一次（有新版本才弹窗），或「系统设置 → 软件更新」手动查；设置页会显示实际命中的端点。
-- **下载加速**：不用插件自带的单连接下载，改成自己下——先探测候选地址（manifest 给的、各镜像前缀变体、官方），
-  支持 Range 的走多路分段并行（缺省 6 路），每段卡住或断开从断点续传，重试上限后换下一个地址；
-  不支持 Range 的退化成单连接。验签与安装仍由插件完成，安全性不变。
-  可调：`WMS_UPDATE_MIRRORS`（逗号分隔的镜像前缀）、`WMS_UPDATE_PARALLEL`（并行分段数，1–16）。
+- **下载加速（自动测速 + 多节点并发 + 断点换源续传）**：
+  - manifest 请求带 `?cb=<毫秒>` 破缓存：代理会缓存 `releases/latest/...` 导致读到上一个版本，加参数后总能拿到最新。
+  - 内置节点：`gh-proxy.com`、`edgeone.gh-proxy.com`、`hk.gh-proxy.com`、`gh-proxy.org`，外加官方直连；
+    下载前每个节点拉 256 KB 小样测速（5 秒封顶，24 KB 下限），按实测速度排序，节点列表可用 `WMS_UPDATE_MIRRORS` 覆盖。
+  - 支持分段（Range）的节点参与多源并行（缺省 8 路，`WMS_UPDATE_PARALLEL` 可调），分段撒到不同节点；
+    每段核对服务端 `Content-Range` 起始字节是否与断点一致（对不上直接拒收换节点，防止拼接错位），
+    卡住 15 秒或断开就从断点换下一个节点续传。验签与安装仍由插件完成。
+  - 测速阶段界面就显示「正在测速加速节点 x/y」，下载阶段显示百分比、已下/总大小、速度与当前节点名。
 - **首次配置**：安装包不带密钥，缺数据库密码时启动进配置页，**只填一个内网配置地址**：
   - 地址返回 `.env` 文本（`KEY=VALUE`，可带 `#` 注释）——把现成的 `.env` 挂到内网 web 上即可，不用另维护格式。
   - 只认 `DB_HOST` / `DB_PORT` / `DB_SWITCH` / `DB1_PASSWORD` / `DB2_PASSWORD` / `ADMIN_PASSWORD` / `API_TOKEN`，

@@ -409,8 +409,18 @@ export interface UpdateCheck {
   endpoint: string | null;
 }
 
-/** 下载进度（`update://progress` 事件载荷）。 */
+/**
+ * 下载进度（`update://progress` 事件载荷）。
+ * 测速阶段 stage = "bench"（bench_done / bench_total 递增）；下载阶段 stage = "download"。
+ */
 export interface UpdateProgress {
+  stage: "bench" | "download" | string;
   downloaded: number;
   total: number | null;
+  /** 后端滑动窗口算出的速度（字节/秒）。 */
+  speed_bps: number;
+  /** 当前在用的节点（主机名或提示文案）。 */
+  node: string;
+  bench_done: number;
+  bench_total: number;
 }

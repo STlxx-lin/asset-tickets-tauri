@@ -11,7 +11,7 @@ import { updateProgressText } from "../lib/format";
  * 想看具体原因去设置页点「检查更新」。
  */
 export function UpdatePrompt() {
-  const { result, installing, progress, speed, install } = useUpdater(true);
+  const { result, installing, progress, install } = useUpdater(true);
   const [dismissed, setDismissed] = useState(false);
 
   if (!result?.available || dismissed) return null;
@@ -53,7 +53,7 @@ export function UpdatePrompt() {
                   />
                 </div>
                 <div className="text-xs text-text-secondary">
-                  {updateProgressText(progress, percent, speed)}
+                  {updateProgressText(progress, percent)}
                 </div>
               </div>
             ) : null}
