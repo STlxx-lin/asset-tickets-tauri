@@ -3,6 +3,8 @@
 //! 从 `process.rs` 拆出（拆分前该文件 1472 行、含 9 套角色流程）。
 //! 行为、错误文案、判定顺序与拆分前完全一致（仅移动代码位置）。
 
+use std::path::{Path, PathBuf};
+
 use serde::Serialize;
 use sqlx::MySqlPool;
 
@@ -13,8 +15,8 @@ use crate::paths;
 use crate::remote;
 
 use super::{
-    key_of, notify_department, ok, record, run_transfer, set_status_synced, transfer_or_error,
-    Actor, ProcessOutcome, Str,
+    key_of, notify_department, ok, record, run_transfer, set_status_synced, transfer_labelled,
+    transfer_or_error, Actor, ProcessOutcome, Str,
 };
 
 // ---------------------------------------------------------------------------
@@ -82,12 +84,16 @@ pub async fn photo_context(pool: &MySqlPool, order: &OrderBrief) -> Result<Photo
     })
 }
 
-/// 摄影上传素材（文件复制由文件任务期负责）：结束摄影、推进到视频审核中或审核通过。
+/// 摄影上传素材：先把选中的本地目录复制进摄影师上传目录，再结束摄影、推进状态。
+///
+/// `source_dir` 为空时沿用旧流程（素材已由人工放进 NAS 上传目录，只做盘点）；
+/// 给出目录时先复制，复制失败整条中止——状态、日志都不会写。
 pub async fn photo_upload(
     pool: &MySqlPool,
     order: &OrderBrief,
     actor: &Actor,
     photographer: &str,
+    source_dir: Option<&str>,
     api_token: &str,
 ) -> Result<ProcessOutcome, Str> {
     if !paths::PHOTOGRAPHERS.contains(&photographer) {
@@ -98,6 +104,15 @@ pub async fn photo_upload(
     }
     let key = key_of(order);
     let upload_dir = paths::photography_upload(photographer, &key);
+    // 选了本地来源目录：先把素材复制进摄影师上传目录，复制不成就整条中止
+    let source = source_dir.map(str::trim).filter(|each| !each.is_empty());
+    let copied = match source {
+        Some(source) => Some((
+            source.to_string(),
+            copy_source_to_upload(source, &upload_dir, &order.id).await?,
+        )),
+        None => None,
+    };
     // 上传目录递归统计是同步 IO，放进阻塞线程池
     let scan_dir = upload_dir.clone();
     let scan_name = photographer.to_string();
@@ -119,11 +134,14 @@ pub async fn photo_upload(
         actor,
         "上传素材",
         format!(
-            "工单ID={}, 角色={}, 摄影师={photographer}, 目标路径={}, 文件数={}",
+            "工单ID={}, 角色={}, 摄影师={photographer}, 目标路径={}, 文件数={}{}",
             order.id,
             actor.role,
             upload_dir.to_string_lossy(),
-            stock.file_count()
+            stock.file_count(),
+            copied.as_ref().map_or_else(String::new, |(source, report)| {
+                format!(", 来源路径={source}, {}", report.summary())
+            }),
         ),
     )
     .await?;
@@ -167,6 +185,100 @@ pub async fn photo_upload(
     .await;
     outcome.notes = notes;
     Ok(outcome)
+}
+
+/// 把本地来源目录里的素材复制进摄影师上传目录（复制模式，不动源文件）。
+///
+/// 复制放进阻塞线程池：素材常是几百 MB 的视频，不能占住异步运行时。
+/// 任何一步不通过都直接返回错误，调用方据此中止，状态与日志都不会写。
+async fn copy_source_to_upload(
+    source: &str,
+    upload_dir: &Path,
+    order_id: &str,
+) -> Result<files::TransferReport, Str> {
+    let source_path = PathBuf::from(source);
+    let dest = upload_dir.to_path_buf();
+    let label = format!("上传素材 - 工单{order_id}");
+    let report = tauri::async_runtime::spawn_blocking(move || -> Result<files::TransferReport, Str> {
+        let source = existing_dir(&source_path)?;
+        // 自己复制自己、或源在目标里 / 目标在源里，都会把文件搬进搬出，必须先拦掉
+        if is_nested(&source, &dest) {
+            return Err(format!(
+                "所选上传目录不能是摄影师上传目录本身，也不能是它的上级或下级：\n来源：{}\n目标：{}",
+                source.to_string_lossy(),
+                dest.to_string_lossy()
+            ));
+        }
+        let found = files::inventory(&source);
+        if found.items.is_empty() {
+            return Err(format!(
+                "所选上传目录里没有可上传的文件：\n{}",
+                source.to_string_lossy()
+            ));
+        }
+        Ok(transfer_labelled(
+            &source,
+            &dest,
+            &found.items,
+            files::Mode::Copy,
+            &label,
+        ))
+    })
+    .await
+    .map_err(|err| format!("上传素材线程异常: {err}"))??;
+    transfer_or_error(&report, "上传素材")?;
+    Ok(report)
+}
+
+/// 来源目录必须已存在且是文件夹；返回规范化后的绝对路径。
+fn existing_dir(path: &Path) -> Result<PathBuf, Str> {
+    if !path.is_dir() {
+        return Err(format!(
+            "所选上传目录不存在或不是文件夹：\n{}",
+            path.to_string_lossy()
+        ));
+    }
+    path.canonicalize()
+        .map_err(|err| format!("无法读取所选上传目录 {}: {err}", path.to_string_lossy()))
+}
+
+/// 两个目录是否存在包含关系（含相等）：任一方是另一方的祖先都算。
+#[must_use]
+fn is_nested(a: &Path, b: &Path) -> bool {
+    let (a, b) = (normalized(a), normalized(b));
+    if a.starts_with(&b) || b.starts_with(&a) {
+        return true;
+    }
+    // Windows 路径大小写不敏感：规范化后仍可能大小写不同，再按小写文本兜一层
+    let text = |path: &Path| path.to_string_lossy().to_lowercase().replace('/', "\\");
+    let (left, right) = (text(&a), text(&b));
+    left == right
+        || left.starts_with(&format!("{right}\\"))
+        || right.starts_with(&format!("{left}\\"))
+}
+
+/// 尽量规范化一个可能尚不存在的路径：取最近的存在祖先做规范化，再拼回剩余段。
+#[must_use]
+fn normalized(path: &Path) -> PathBuf {
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut probe = path.to_path_buf();
+    loop {
+        if let Ok(real) = probe.canonicalize() {
+            let mut out = real;
+            for part in rest.iter().rev() {
+                out.push(part);
+            }
+            return out;
+        }
+        let Some(name) = probe.file_name().map(std::ffi::OsStr::to_os_string) else {
+            return path.to_path_buf();
+        };
+        rest.push(name);
+        match probe.parent() {
+            Some(parent) => probe = parent.to_path_buf(),
+            None => return path.to_path_buf(),
+        }
+    }
 }
 
 /// 摄影分发图片 / 视频：只在前期状态推进为「后期待领取」，后续补发保持原状态。
@@ -264,4 +376,57 @@ pub async fn photo_distribute(
     .await;
     outcome.notes = notes;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wms-photo-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn existing_dir_rejects_missing_paths_and_files() {
+        let root = scratch("existing");
+        let file = root.join("a.jpg");
+        std::fs::write(&file, b"x").unwrap();
+
+        assert!(existing_dir(&root).is_ok(), "已存在的目录应通过");
+        let missing = existing_dir(&root.join("nope")).unwrap_err();
+        assert!(missing.contains("不存在"), "缺失目录应说明不存在: {missing}");
+        let not_dir = existing_dir(&file).unwrap_err();
+        assert!(not_dir.contains("不是文件夹"), "文件应被拒绝: {not_dir}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nested_pairs_are_blocked_and_siblings_pass() {
+        let root = scratch("nested");
+        let dest = root.join("upload");
+        let inside = dest.join("sub");
+        let sibling = root.join("local");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+
+        assert!(is_nested(&dest, &dest), "同一目录算嵌套");
+        assert!(is_nested(&inside, &dest), "目标的下级算嵌套");
+        assert!(is_nested(&dest, &inside), "目标的上级算嵌套");
+        assert!(!is_nested(&sibling, &dest), "兄弟目录不算嵌套");
+        // 目标目录还没建出来时也要判得出上下级
+        assert!(
+            is_nested(&root, &dest.join("not-yet")),
+            "未建出的目标仍应认出上级"
+        );
+        assert!(
+            !is_nested(&sibling, &dest.join("not-yet")),
+            "未建出的目标不该误伤兄弟目录"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

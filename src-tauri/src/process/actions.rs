@@ -123,7 +123,8 @@ pub fn available_actions(role: &str, ctx: &serde_json::Value) -> Vec<AvailableAc
             vec![
                 action("art_post_approve_ops", "运营侧通过", gate, None, true),
                 action("art_post_approve_sales", "销售侧通过", gate, None, true),
-                action("art_post_reject", "退回重做", gate, None, true),
+                action("art_post_reject_ops", "运营侧退回", gate, None, true),
+                action("art_post_reject_sales", "销售侧退回", gate, None, true),
             ]
         }
         ROLE_POST_MERGED => {
@@ -134,7 +135,8 @@ pub fn available_actions(role: &str, ctx: &serde_json::Value) -> Vec<AvailableAc
                 action("video_post_reject", "视频退回重剪", gate, None, true),
                 action("art_post_approve_ops", "美工运营侧通过", gate, None, true),
                 action("art_post_approve_sales", "美工销售侧通过", gate, None, true),
-                action("art_post_reject", "美工退回重做", gate, None, true),
+                action("art_post_reject_ops", "美工运营侧退回", gate, None, true),
+                action("art_post_reject_sales", "美工销售侧退回", gate, None, true),
             ]
         }
         _ => Vec::new(),

@@ -48,7 +48,7 @@ pub struct ProcessContextArgs {
 
 /// 动作白名单：只允许 `process::available_actions` 里出现过的动作键。
 pub(crate) fn action_key_known(action: &str) -> bool {
-    const KNOWN: [&str; 22] = [
+    const KNOWN: [&str; 23] = [
         "photo_upload",
         "photo_distribute_image",
         "photo_distribute_video",
@@ -70,7 +70,8 @@ pub(crate) fn action_key_known(action: &str) -> bool {
         "video_post_reject",
         "art_post_approve_ops",
         "art_post_approve_sales",
-        "art_post_reject",
+        "art_post_reject_ops",
+        "art_post_reject_sales",
     ];
     KNOWN.contains(&action)
 }
@@ -138,6 +139,7 @@ pub async fn process_context(
     args: ProcessContextArgs,
 ) -> Result<ProcessContext, String> {
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let order = orders::get_order_brief(pool, &args.order_id)
         .await?
         .ok_or_else(|| format!("工单{}不存在（可能已被删除），请刷新工单列表", args.order_id))?;
@@ -288,8 +290,13 @@ pub struct ProcessArgs {
     pub keywords: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
+    /// 前端按 `camelCase` 发 `productDir`；保留 `snake_case` 以兼容旧调用。
+    #[serde(default, alias = "productDir")]
     pub product_dir: Option<String>,
+    /// 上传素材的本地来源目录（前端按 `camelCase` 发 `sourceDir`）。
+    /// 不传时沿用旧流程：素材已由人工放进摄影师上传目录，只做盘点。
+    #[serde(default, alias = "sourceDir")]
+    pub source_dir: Option<String>,
     #[serde(default)]
     pub photographer: Option<String>,
     #[serde(default)]
@@ -302,6 +309,7 @@ pub async fn process_order(
     args: ProcessArgs,
 ) -> Result<process::ProcessOutcome, String> {
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let order = orders::get_order_brief(pool, &args.order_id)
         .await?
         .ok_or_else(|| format!("工单{}不存在（可能已被删除），请刷新工单列表", args.order_id))?;
@@ -327,7 +335,7 @@ pub async fn process_order(
     if !nas_policy::is_read_only_action(&args.action) {
         nas_policy::ensure_writable(&format!("动作「{}」涉及素材搬运", args.action))?;
     }
-    let token = orders::api_token(pool, &state.config.api_token).await;
+    let token = orders::api_token(pool, &state.config().api_token).await;
     let text = args.text.unwrap_or_default();
     let reason = args.reason.unwrap_or_default();
     let store_dir = args.product_dir.clone().unwrap_or_default();
@@ -335,7 +343,15 @@ pub async fn process_order(
     match args.action.as_str() {
         "photo_upload" => {
             let photographer = args.photographer.unwrap_or_default();
-            process::photo_upload(pool, &order, &actor, &photographer, &token).await
+            process::photo_upload(
+                pool,
+                &order,
+                &actor,
+                &photographer,
+                args.source_dir.as_deref(),
+                &token,
+            )
+            .await
         }
         "photo_distribute_image" => {
             process::photo_distribute(pool, &order, &actor, false, &token).await
@@ -388,7 +404,10 @@ pub async fn process_order(
         }
         "art_post_approve_ops" => process::art_post_approve(pool, &order, &actor, "ops").await,
         "art_post_approve_sales" => process::art_post_approve(pool, &order, &actor, "sales").await,
-        "art_post_reject" => process::art_post_reject(pool, &order, &actor, &reason, "").await,
+        "art_post_reject_ops" => process::art_post_reject(pool, &order, &actor, &reason, "ops").await,
+        "art_post_reject_sales" => {
+            process::art_post_reject(pool, &order, &actor, &reason, "sales").await
+        }
         other => Err(format!("未知动作: {other}")),
     }
 }

@@ -48,6 +48,7 @@ pub async fn order_delete_preview(
 ) -> Result<admin_order::DeletePreview, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let (key, product) = load_key(pool, &args.order_id).await?;
     // 24 条模板路径的 exists 探测走的是网络盘：必须放到阻塞线程池
     tauri::async_runtime::spawn_blocking(move || admin_order::delete_preview(&key, product.as_deref()))
@@ -64,6 +65,7 @@ pub async fn order_delete(
     state.require_admin(args.admin_token)?;
     nas_policy::ensure_writable("删除工单")?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let (key, product) = load_key(pool, &args.order_id).await?;
     let outcome = admin_order::delete_order(pool, &key, product.as_deref()).await?;
     let _ = orders::add_log(pool, "管理员", "删除工单", &format!("ID={}", key.id), "", "管理员").await;
@@ -79,6 +81,7 @@ pub async fn order_path_check(
 ) -> Result<Vec<admin_order::PathInspection>, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let (key, _) = load_key(pool, &args.order_id).await?;
     // 先取日志（异步 SQL），再逐目录 walk（同步 IO）——walk 必须离开 tokio worker
     let rows = admin_order::order_log_rows(pool, &key.id).await?;
@@ -105,6 +108,7 @@ pub async fn order_path_delete(
     state.require_admin(args.admin_token)?;
     nas_policy::ensure_writable("删除路径")?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let (key, _) = load_key(pool, &args.order_id).await?;
     // 存在性/白名单/符号链接三重校验 + 递归删除都是同步 IO
     let fs_key = key.clone();
@@ -135,6 +139,7 @@ pub async fn order_clean_preview(
 ) -> Result<admin_order::CleanPreview, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let (key, _) = load_key(pool, &args.order_id).await?;
     // 逐目录递归统计非 .drp 文件：网络盘上可能走几百毫秒
     let preview = tauri::async_runtime::spawn_blocking(move || admin_order::clean_preview(&key))
@@ -150,7 +155,7 @@ pub struct CleanArgs {
     #[serde(rename = "orderId")]
     pub order_id: String,
     /// 必须等于目标工单，防止前端拿错工单
-    #[serde(default)]
+    #[serde(rename = "confirmId", default)]
     pub confirm_id: Option<String>,
 }
 
@@ -166,6 +171,7 @@ pub async fn order_clean_video(
         return Err(String::from("确认的工单 ID 与目标不一致，已拒绝执行"));
     }
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let (key, _) = load_key(pool, &args.order_id).await?;
     // 删文件 + 清空目录是同步 IO，必须离开 tokio worker；key 之后写日志还要用，先克隆
     let fs_key = key.clone();
@@ -198,4 +204,26 @@ pub async fn order_clean_video(
     )
     .await;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CleanArgs;
+
+    /// 前端 `orderCleanVideo` 发的是 `confirmId`（api.ts）；键名对不上会让确认值恒为 None，
+    /// 清理视频源 100% 被自身防呆拒绝。
+    #[test]
+    fn clean_args_reads_camel_case_confirm_id() {
+        let json = r#"{"adminToken":7,"orderId":"WO-1","confirmId":"WO-1"}"#;
+        let args: CleanArgs = serde_json::from_str(json).expect("confirmId 应能反序列化到 confirm_id");
+        assert_eq!(args.order_id, "WO-1");
+        assert_eq!(args.confirm_id.as_deref(), Some("WO-1"));
+    }
+
+    #[test]
+    fn clean_args_confirm_id_is_optional() {
+        let args: CleanArgs =
+            serde_json::from_str(r#"{"orderId":"WO-1"}"#).expect("缺少 confirmId 时应走 default");
+        assert!(args.confirm_id.is_none());
+    }
 }

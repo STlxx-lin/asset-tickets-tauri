@@ -125,6 +125,21 @@ fn user_from_row(row: &sqlx::mysql::MySqlRow) -> UserRecord {
     }
 }
 
+/// 按 IP 精确查一个用户（工单列表的本机身份反查走这条，
+/// 避免每次加载都把整张用户表拉回来再线性扫）。
+pub async fn get_user_by_ip(pool: &MySqlPool, ip: &str) -> Result<Option<UserRecord>, Str> {
+    let row = sqlx::query(
+        "SELECT id, COALESCE(ip, '') AS ip, COALESCE(name, '') AS name, \
+                COALESCE(role, '') AS role, COALESCE(department, '') AS department \
+         FROM mcs_by_takuya_users WHERE TRIM(ip) = ? LIMIT 1",
+    )
+    .bind(ip)
+    .fetch_optional(pool)
+    .await
+    .map_err(|err| format!("按 IP 查询用户失败: {err}"))?;
+    Ok(row.as_ref().map(user_from_row))
+}
+
 /// 用户列表筛选：四个条件都是 LIKE 模糊匹配（与 `database.get_users` 一致）。
 #[derive(Debug, Default, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]

@@ -15,7 +15,9 @@
 //! - `flow`：办理工单（办理上下文 + 动作执行）
 
 pub mod board;
+pub mod database;
 pub mod flow;
+pub mod gallery;
 pub mod maintenance;
 pub mod session;
 pub mod settings;

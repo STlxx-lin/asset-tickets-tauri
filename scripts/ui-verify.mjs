@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 关键 UI 回归：起一个离线 Vite（scripts/ui-verify.vite.config.mjs），
-// 依次跑 5 个检查脚本，结束后关掉 server。
+// 依次跑 8 个检查脚本，结束后关掉 server。
 //
 //   node scripts/ui-verify.mjs               # 默认 1421 端口
 //   WMS_UI_PORT=1422 node scripts/ui-verify.mjs
@@ -25,6 +25,8 @@ const CHECKS = [
   "ui-check-admin",
   "ui-check-process",
   "ui-check-post-review",
+  "ui-check-db-switch",
+  "ui-check-db-prod-active",
 ];
 
 if (!Number.isInteger(PORT) || PORT < 1024 || PORT > 65535) {

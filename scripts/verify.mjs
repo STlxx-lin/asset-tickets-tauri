@@ -108,10 +108,10 @@ if (WITH_UI) {
     skip("关键 UI 回归", "--fast");
   } else {
     // 自带离线 dev server（scripts/ui-verify.vite.config.mjs），不需要手动起服务
-    run("关键 UI 回归（离线 6 脚本）", "node scripts/ui-verify.mjs");
+    run("关键 UI 回归（离线 8 脚本）", "node scripts/ui-verify.mjs");
   }
 } else {
-  skip("关键 UI 回归", "加 --with-ui 启用（离线 dev server + 6 个脚本）");
+  skip("关键 UI 回归", "加 --with-ui 启用（离线 dev server + 8 个脚本）");
 }
 
 // ---- 汇总 ----

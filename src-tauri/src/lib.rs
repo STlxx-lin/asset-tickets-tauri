@@ -12,8 +12,10 @@ mod db;
 mod files;
 mod local_ip;
 mod media_server;
+mod nas_file;
 mod nas_policy;
 mod notify;
+mod video_transcode;
 
 /// 只读内省：供开发期验证脚本复用纯函数（不参与业务路径）。
 pub mod introspect {
@@ -73,6 +75,10 @@ pub fn run() {
             commands::board::bootstrap,
             commands::board::work_orders,
             commands::board::order_dictionaries,
+            commands::gallery::completed_gallery,
+            commands::gallery::completed_gallery_items,
+            commands::gallery::completed_gallery_file,
+            commands::gallery::completed_gallery_open_system,
             commands::maintenance::scan::video_scan_sources,
             commands::maintenance::scan::video_scan_export,
             commands::maintenance::media::review_media_files,
@@ -86,7 +92,11 @@ pub fn run() {
             commands::session::log_page,
             commands::session::db_check,
             commands::session::db_fix,
+            commands::database::db_targets,
+            commands::database::db_switch,
             commands::maintenance::media::preview_media_file,
+            commands::maintenance::media::video_transcode_status,
+            commands::maintenance::media::open_media_with_system,
             commands::settings::settings_snapshot,
             commands::settings::settings_add_named,
             commands::settings::settings_remove_named,
@@ -96,6 +106,9 @@ pub fn run() {
             commands::settings::settings_test_notification,
             commands::settings::settings_save_features,
             commands::settings::settings_save_api_token,
+            commands::settings::settings_admin_password_status,
+            commands::settings::settings_set_admin_password,
+            commands::settings::settings_clear_admin_password,
             commands::maintenance::create::order_create,
             commands::maintenance::create::order_update,
             commands::maintenance::disk::order_delete_preview,
@@ -138,24 +151,25 @@ fn setup_app(app: &mut tauri::App) {
         Ok(srv) => state.media_server = Some(srv),
         Err(err) => log::warn!("{err}，预览将回退到 asset 协议"),
     }
-    if state.config.db_pw.is_empty() {
+    let cfg = state.config();
+    if cfg.db_pw.is_empty() {
         state.connect_error = Some(format!(
             "未配置数据库密码（请检查 .env 中的 {}）",
-            state.config.db_pw_key
+            cfg.db_pw_key
         ));
     } else {
         // 在建窗口前完成连接：启动页拿到的是确定结果，不会先闪一下再失败。
-        let url = state.config.database_url();
+        let url = cfg.database_url();
         match tauri::async_runtime::block_on(db::connect(&url)) {
             Ok(pool) => {
-                state.pool = Some(pool);
+                state.set_pool(Some(pool));
                 // 带上库名与主机：两个库结构相同、行数接近，排查时一眼能分清。
                 log::info!(
                     "数据库连接成功: {}@{}:{}/{}",
-                    state.config.db_user,
-                    state.config.db_host,
-                    state.config.db_port,
-                    state.config.db_name
+                    cfg.db_user,
+                    cfg.db_host,
+                    cfg.db_port,
+                    cfg.db_name
                 );
             }
             Err(err) => {

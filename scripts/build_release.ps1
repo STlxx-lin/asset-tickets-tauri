@@ -24,15 +24,18 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot   # desktop/
 Push-Location $root
 try {
-  Write-Host "==> [0/6] 检查 .env 是否会被打包" -ForegroundColor Cyan
+  Write-Host "==> [0/6] 检查 .env 位置" -ForegroundColor Cyan
   $envFiles = Get-ChildItem -Path $root -Filter ".env" -Recurse -File -ErrorAction SilentlyContinue |
     Where-Object { $_.FullName -notmatch "node_modules" }
   foreach ($f in $envFiles) {
     Write-Host "    发现 .env: $($f.FullName)" -ForegroundColor Yellow
     $rel = $f.FullName.Substring($root.Length)
-    if ($rel -match "^[\\/]dist[\\/]" -or $rel -match "^[\\/]src-tauri[\\/]target[\\/]") {
-      throw ".env 出现在构建输出目录 ($rel)，会进安装包！请先删除。"
+    if ($rel -match "^[\\/]dist[\\/]") {
+      throw ".env 出现在前端构建输出目录 ($rel)，会被打进 web 资源！请先删除。"
     }
+  }
+  if (-not (Test-Path (Join-Path $root ".env"))) {
+    throw "缺少 desktop/.env：tauri.conf.json 的 bundle.resources 会把它打进安装包（exe 同目录），请先放置 .env。"
   }
 
   if (-not $SkipNpmCi) {
@@ -71,7 +74,7 @@ try {
 
   Write-Host ""
   Write-Host "构建完成。产物位于 src-tauri\target\release\bundle\" -ForegroundColor Green
-  Write-Host "提示：部署前请确认 .env 已由运维在目标机器上单独放置（不要拷进安装包）。" -ForegroundColor Green
+  Write-Host "提示：desktop/.env 已随安装包释放到 exe 同目录；如需换库/换密码，改目标机器的 .env 后重启。" -ForegroundColor Green
 } finally {
   Pop-Location
 }

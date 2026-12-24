@@ -7,6 +7,10 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
  * `<tbody>` 结构与键盘导航；DOM 接管型虚拟化会破坏这两点。这里只做
  * 「切片 + 上下占位」，`<tbody>` 语义保持完整，行数从上千降到可视区附近。
  *
+ * 行高口径：`rowHeight` 是**假设值**，仅用于估算窗口。占位高度按假设值算，
+ * 因此行高必须与 CSS 实际值一致（否则总高度会偏移，滚动条长度跟着漂移）。
+ * 调用方用 `.wms-table-row { height: 32px }` 把行高锁死，两者就对得上。
+ *
  * 用法：
  *   const scrollRef = useRef<HTMLDivElement>(null)
  *   const v = useVirtualRows(scrollRef, rows.length, ROW_HEIGHT)

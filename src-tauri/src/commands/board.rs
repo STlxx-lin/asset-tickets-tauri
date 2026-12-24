@@ -34,6 +34,9 @@ pub struct BootstrapInfo {
     /// 当前实际使用的库与主机：启动页底部的 `DB:` 标签用它渲染，避免写死。
     pub db_name: String,
     pub db_host: String,
+    /// 当前库是否生产库。启动页据此把底部标签标成「生产 / 测试」，
+    /// 免得用久了忘记自己在哪个库上改数据。
+    pub db_prod: bool,
 }
 
 /// One dashboard row: the order fields plus the two derived progress labels.
@@ -120,6 +123,9 @@ pub fn fallback_feedback_from_logs(
 }
 
 /// Boot payload: the pool is connected during setup, then IP / roles / departments / users.
+///
+/// 启动页在等本函数，原来串行的 4 个库查询改为并发：连接池里多个连接
+/// 同时发起（部门/角色/用户互不依赖），把 ~4 个 RTT 压成 1 个。
 #[tauri::command]
 pub async fn bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapInfo, String> {
     let mut roles: Vec<String> = Vec::new();
@@ -127,59 +133,69 @@ pub async fn bootstrap(state: State<'_, Arc<AppState>>) -> Result<BootstrapInfo,
     let mut users: Vec<UserRecord> = Vec::new();
     let mut latest_version: Option<String> = None;
     let mut db_error = state.connect_error.clone();
+    let mut admin_configured = !state.config().pw.trim().is_empty();
 
-    if let Some(pool) = state.pool.as_ref() {
-        match db::get_users(pool).await {
+    if let Some(pool) = state.pool() {
+        let pool = pool.as_ref();
+        // 4 个独立查询并发：用户/角色/部门/最新版本。
+        // 失败信息集中在 db_error，首个错误优先；其余错误记录到日志。
+        let (users_r, roles_r, departments_r, latest_r, admin_hash_r) = tokio::join!(
+            db::get_users(pool),
+            db::get_roles(pool),
+            db::get_departments(pool),
+            db::get_latest_version(pool),
+            db::load_admin_password_hash(pool),
+        );
+        match users_r {
             Ok(found) => users = found,
             Err(err) => db_error = Some(err),
         }
+        if let Err(err) = roles_r.map(|found| roles = found) {
+            db_error.get_or_insert(err);
+        }
+        if let Err(err) = departments_r.map(|found| departments = found) {
+            db_error.get_or_insert(err);
+        }
+        latest_version = latest_r.ok().flatten();
+        admin_configured = admin_configured || admin_hash_r.is_some();
+
         let registered = users
             .iter()
             .map(|user| user.ip.trim().to_string())
             .collect::<Vec<String>>()
             .join(",");
-
-        match db::get_roles(pool).await {
-            Ok(found) => roles = found,
-            Err(err) => {
-                db_error.get_or_insert(err);
-            }
-        }
-        match db::get_departments(pool).await {
-            Ok(found) => departments = found,
-            Err(err) => {
-                db_error.get_or_insert(err);
-            }
-        }
-        latest_version = db::get_latest_version(pool).await.ok().flatten();
+        let cfg = state.config();
 
         return Ok(BootstrapInfo {
             app_version: APP_VERSION.to_string(),
             db_connected: db_error.is_none(),
             db_error,
-            local_ip: local_ip::detect(&registered, &state.config.db_host),
+            local_ip: local_ip::detect(&registered, &cfg.db_host),
             roles,
             departments,
             users,
-            admin_configured: !state.config.pw.is_empty(),
+            admin_configured,
             latest_version,
-            db_name: state.config.db_name.clone(),
-            db_host: state.config.db_host.clone(),
+            db_name: cfg.db_name.clone(),
+            db_host: cfg.db_host.clone(),
+            db_prod: cfg.is_prod_db(),
         });
     }
 
+    let cfg = state.config();
     Ok(BootstrapInfo {
         app_version: APP_VERSION.to_string(),
         db_connected: false,
         db_error: db_error.or_else(|| Some(String::from("数据库未连接"))),
-        local_ip: local_ip::detect("", &state.config.db_host),
+        local_ip: local_ip::detect("", &cfg.db_host),
         roles,
         departments,
         users,
-        admin_configured: !state.config.pw.is_empty(),
+        admin_configured,
         latest_version,
-        db_name: state.config.db_name.clone(),
-        db_host: state.config.db_host.clone(),
+        db_name: cfg.db_name.clone(),
+        db_host: cfg.db_host.clone(),
+        db_prod: cfg.is_prod_db(),
     })
 }
 
@@ -194,6 +210,7 @@ pub struct OrderDictionaries {
 #[tauri::command]
 pub async fn order_dictionaries(state: State<'_, Arc<AppState>>) -> Result<OrderDictionaries, String> {
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     Ok(OrderDictionaries {
         project_types: db::get_project_types(pool).await?,
         project_contents: db::get_project_contents(pool).await?,
@@ -211,6 +228,7 @@ pub async fn work_orders(
     #[allow(non_snake_case)] adminToken: Option<u64>,
 ) -> Result<Vec<OrderRow>, String> {
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let began = std::time::Instant::now();
     // 管理员：全部部门；普通用户：本机 IP 反查 users.department
     let departments = state.resolve_departments(pool, adminToken).await?;
@@ -259,22 +277,31 @@ pub async fn work_orders(
 }
 
 /// Read-only detail: re-query the order (list snapshots go stale) plus its log timeline.
+///
+/// 三个查询并发：工单主行 / 时间线日志 / 审核反馈互不依赖，
+/// 用 `tokio::try_join!` 在同一个连接池里并行发出，省两次 RTT。
 #[tauri::command]
 pub async fn work_order_detail(
     state: State<'_, Arc<AppState>>,
     order_id: String,
 ) -> Result<Option<OrderDetail>, String> {
     let pool = state.require_pool()?;
-    let Some(order) = db::get_work_order_by_id(pool, &order_id).await? else {
+    let pool = pool.as_ref();
+
+    // 工单主行 + 时间线并发；审核反馈表可能不存在（老库）/查询失败，容错处理不阻塞详情打开
+    let (order, logs, feedbacks_raw) = tokio::try_join!(
+        db::get_work_order_by_id(pool, &order_id),
+        db::get_order_logs(pool, &order_id),
+        async { Ok::<_, String>(db::get_review_feedback(pool, &order_id).await.unwrap_or_default()) },
+    )?;
+
+    let Some(order) = order else {
         return Ok(None);
     };
-    let logs = db::get_order_logs(pool, &order_id).await?;
     let evidence: Vec<LogEvidence> = logs.iter().map(evidence_of).collect();
     let input = db::to_progress_input(&order);
     let finished = calculate_role_finished_steps(&input, &evidence);
-    let mut feedbacks = db::get_review_feedback(pool, &order_id)
-        .await
-        .unwrap_or_default();
+    let mut feedbacks = feedbacks_raw;
     if feedbacks.is_empty() {
         feedbacks = fallback_feedback_from_logs(&order, &logs);
     }

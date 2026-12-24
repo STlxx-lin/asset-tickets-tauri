@@ -1,6 +1,7 @@
-//! 美工流程：领取素材 → 选成品路径 → 分发运营 / 销售。
+//! 美工流程：领取素材 → 选成品路径 → 分发运营 / 销售（分发时把成品复制到待审批或素材中心）。
 //!
-//! 从 `process.rs` 拆出，行为与拆分前完全一致（仅移动代码位置）。
+//! 从 `process.rs` 拆出；拆分本身只移动代码位置。之后补齐了分发时的文件搬运
+//! （与 Python `art.py` 的 `op_type="copy"` 一致），其余行为不变。
 //! 分发前会按 `orders::blocked_dir_keywords` 检查成品目录名是否命中黑名单。
 
 use serde::Serialize;
@@ -171,11 +172,7 @@ pub async fn art_select_product(
 /// 没有可移出的文件时不算错误（作品可能已经在目标目录里了）。
 fn export_art_work(key: &OrderKey, dest: &std::path::Path) -> Result<files::TransferReport, Str> {
     let src = paths::art_dest_img(key);
-    let items: Vec<files::RelPath> = files::inventory(&src)
-        .items
-        .into_iter()
-        .filter(|each| !each.0.split('/').any(|part| part.contains("源文件")))
-        .collect();
+    let items = distributable_items(&src);
     if items.is_empty() {
         return Ok(files::TransferReport {
             mode: String::from("移动"),
@@ -187,7 +184,57 @@ fn export_art_work(key: &OrderKey, dest: &std::path::Path) -> Result<files::Tran
     Ok(report)
 }
 
-/// 美工分发运营 / 销售：写 `art_status`（审批开着进审批中，否则直接完成），纯本地。
+/// 盘点成品目录并过滤「源文件」子目录里的条目（成品路径与分发共用同一口径）。
+/// `inventory` 已跳过 `不通过` 与垃圾文件，这里只处理业务上的排除项。
+fn distributable_items(src: &std::path::Path) -> Vec<files::RelPath> {
+    files::inventory(src)
+        .items
+        .into_iter()
+        .filter(|each| !each.0.split('/').any(|part| part.contains("源文件")))
+        .collect()
+}
+
+/// 分发搬运的签名：生产走 [`run_transfer`]（带任务面板），单测走 [`files::transfer`]。
+type TransferFn = dyn Fn(
+    &std::path::Path,
+    &std::path::Path,
+    &[files::RelPath],
+    files::Mode,
+) -> files::TransferReport;
+
+/// 分发时的文件搬运（可测核心）：成品目录 → 待审批中转 / 素材中心，**复制**不删成品。
+///
+/// - 复制而非移动：与 Python `art.py` 的 `op_type="copy"` 一致，退回重做时成品还要用；
+/// - 空目录直接报错：Python 原版空任务会「假成功」，把状态推到没人能领取的下一步。
+/// - `transfer` 由调用方给：生产传 [`run_transfer`]，单测传 [`files::transfer`]，
+///   避免碰到 `tasks` 的进程级全局状态。
+fn distribute_art_files_with(
+    src: &std::path::Path,
+    dest: &std::path::Path,
+    transfer: &TransferFn,
+) -> Result<files::TransferReport, Str> {
+    let items = distributable_items(src);
+    if items.is_empty() {
+        return Err(format!(
+            "成品目录中没有可分发的文件：\n{}",
+            src.to_string_lossy()
+        ));
+    }
+    let report = transfer(src, dest, &items, files::Mode::Copy);
+    transfer_or_error(&report, "美工分发")?;
+    Ok(report)
+}
+
+/// 分发搬运的生产入口：任务面板能看到「进行中 → 进度 → 已完成/失败」。
+fn distribute_art_files(
+    src: &std::path::Path,
+    dest: &std::path::Path,
+) -> Result<files::TransferReport, Str> {
+    distribute_art_files_with(src, dest, &run_transfer)
+}
+
+/// 美工分发运营 / 销售：先把成品复制到待审批中转（或素材中心），
+/// 再写 `art_status`（审批开着进审批中，否则直接完成）。
 pub async fn art_distribute(
     pool: &MySqlPool,
     order: &OrderBrief,
@@ -213,9 +260,13 @@ pub async fn art_distribute(
     if source.is_empty() {
         return Err(String::from("请先选择成品路径"));
     }
-    if !std::path::Path::new(source).is_dir() {
+    let src_dir = std::path::Path::new(source);
+    if !src_dir.is_dir() {
         return Err(format!("成品路径不存在：\n{source}"));
     }
+    // 先搬文件：成品文件复制进待审批 / 素材中心；搬不动或成品目录为空就中止，
+    // 不推进状态也不发通知，避免下游拿到一个空目录还被告知"已分发"
+    let report = distribute_art_files(src_dir, &dest)?;
     let new_art = if review_on {
         "美工后期审核中"
     } else {
@@ -231,9 +282,10 @@ pub async fn art_distribute(
         actor,
         &format!("美工分发{target_label}"),
         format!(
-            "工单ID={}, 角色=美工, 源路径={source}, 目标路径={}",
+            "工单ID={}, 角色=美工, 源路径={source}, 目标路径={}, 文件数={}",
             order.id,
-            dest.to_string_lossy()
+            dest.to_string_lossy(),
+            report.copied
         ),
     )
     .await?;
@@ -267,4 +319,100 @@ pub async fn art_distribute(
     }
     outcome.notes = notes;
     Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{distribute_art_files_with, distributable_items};
+    use crate::files;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// 每组测试独占临时目录，避免并行执行时互相踩。
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wms-art-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+    }
+
+    #[test]
+    fn distribute_copies_finished_files_and_keeps_source() {
+        let root = scratch("copy");
+        let src = root.join("成品");
+        let dest = root.join("待审批").join("01运营");
+        write(&src.join("a.jpg"), "aaa");
+        write(&src.join("sub").join("b.png"), "bb");
+
+        // 单测直接走 `files::transfer`，不碰 `tasks` 的进程级任务状态
+        let report = distribute_art_files_with(&src, &dest, &files::transfer).expect("分发应成功");
+
+        assert_eq!(report.copied, 2, "两个成品都该复制过去");
+        assert_eq!(report.moved, 0, "分发是复制，不移动");
+        assert_eq!(fs::read_to_string(dest.join("a.jpg")).unwrap(), "aaa");
+        assert_eq!(fs::read_to_string(dest.join("sub").join("b.png")).unwrap(), "bb");
+        assert!(src.join("a.jpg").exists(), "成品源文件必须保留（退回重做还要用）");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn distribute_skips_source_file_subdir() {
+        let root = scratch("srcfile");
+        let src = root.join("成品");
+        let dest = root.join("待审批").join("02销售");
+        write(&src.join("a.jpg"), "aaa");
+        write(&src.join("源文件").join("raw.jpg"), "rrr");
+
+        let report = distribute_art_files_with(&src, &dest, &files::transfer).expect("分发应成功");
+
+        assert_eq!(report.copied, 1, "「源文件」子目录不参与分发");
+        assert!(!dest.join("源文件").exists(), "不该把源文件目录搬过去");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn distribute_refuses_empty_product_dir() {
+        let root = scratch("empty");
+        let src = root.join("成品");
+        let dest = root.join("待审批").join("01运营");
+        fs::create_dir_all(&src).unwrap();
+
+        let err = distribute_art_files_with(&src, &dest, &files::transfer)
+            .expect_err("空成品目录必须拒绝分发，否则下游拿到空目录");
+
+        assert!(err.contains("没有可分发的文件"), "错误文案应说明目录为空：{err}");
+        assert!(err.contains(&src.to_string_lossy().into_owned()), "错误应带出目录：{err}");
+        assert!(!dest.exists(), "拒绝时不该建出目标目录");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn distribute_treats_source_only_subdir_as_empty() {
+        // 只有「源文件」时过滤后为空：同样要拒绝，不能"假成功"
+        let root = scratch("empty-filtered");
+        let src = root.join("成品");
+        let dest = root.join("待审批").join("01运营");
+        write(&src.join("源文件").join("raw.jpg"), "rrr");
+
+        assert!(distribute_art_files_with(&src, &dest, &files::transfer).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn distributable_items_are_relative_and_skip_reject_dir() {
+        let root = scratch("items");
+        write(&root.join("a.jpg"), "aaa");
+        write(&root.join("不通过").join("bad.jpg"), "bbb");
+
+        let items = distributable_items(&root);
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(&items[0].0, "a.jpg");
+        let _ = fs::remove_dir_all(&root);
+    }
 }

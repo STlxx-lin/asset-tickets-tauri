@@ -1,27 +1,27 @@
-//! NAS 只读策略。
+//! NAS 读写策略。
 //!
-//! 运维要求：程序**只读取内网共享盘的文件，不做任何修改**（不建、不改、不删、不搬）。
-//! 这是一个全局开关，默认开启；命令层在执行任何会写共享盘的动作用前调用 [`ensure_writable`]，
+//! 默认**放开写操作**；需要只读时设置环境变量 `WMS_NAS_READONLY=1` 重新启动即可。
+//! 只读模式下命令层在执行任何会写共享盘的动作前调用 [`ensure_writable`]，
 //! 被拒绝时直接返回可读原因，前端不再展示会导致失败的按钮。
-//!
-//! 需要放开写操作时，设置环境变量 `WMS_NAS_READONLY=0` 重新启动即可——
-//! 但默认配置下所有写路径都不可达，避免手滑。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// 是否处于"共享盘只读"模式。默认 `true`。
-static READ_ONLY: AtomicBool = AtomicBool::new(true);
+/// 是否处于"共享盘只读"模式。默认 `false`（可写）。
+static READ_ONLY: AtomicBool = AtomicBool::new(false);
 
-/// 从环境变量初始化（`WMS_NAS_READONLY=0` 才允许写）。
+/// 从环境变量初始化：默认可写；`WMS_NAS_READONLY=1/true/yes` 时切到只读。
 pub fn install() {
-    let writable = std::env::var("WMS_NAS_READONLY")
-        .map(|value| value.trim() == "0" || value.eq_ignore_ascii_case("false"))
+    let read_only = std::env::var("WMS_NAS_READONLY")
+        .map(|value| {
+            let value = value.trim();
+            value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+        })
         .unwrap_or(false);
-    READ_ONLY.store(!writable, Ordering::SeqCst);
-    if writable {
-        log::warn!("检测到 WMS_NAS_READONLY=0：共享盘写操作已放开（默认应为只读）");
-    } else {
+    READ_ONLY.store(read_only, Ordering::SeqCst);
+    if read_only {
         log::info!("NAS 只读模式已启用：所有素材搬运、删除、清理动作都会被拒绝");
+    } else {
+        log::warn!("NAS 可写模式已启用：程序会对素材盘执行创建、移动与删除操作");
     }
 }
 
@@ -33,7 +33,7 @@ pub fn is_read_only() -> bool {
 pub fn ensure_writable(action: &str) -> Result<(), String> {
     if is_read_only() {
         Err(format!(
-            "当前为「NAS 只读模式」，{action} 已被拒绝。\n如需放开写操作，请设置环境变量 WMS_NAS_READONLY=0 后重启程序。"
+            "当前为「NAS 只读模式」，{action} 已被拒绝。\n如需放开写操作，请取消环境变量 WMS_NAS_READONLY（或设为 0）后重启程序。"
         ))
     } else {
         Ok(())
@@ -59,19 +59,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_read_only_and_blocks_writes() {
+    fn default_is_writable_and_read_only_blocks_writes_when_enabled() {
         READ_ONLY.store(true, Ordering::SeqCst);
         assert!(is_read_only());
         let err = ensure_writable("移动素材").unwrap_err();
         assert!(err.contains("只读模式"));
-        assert!(err.contains("WMS_NAS_READONLY=0"));
+        assert!(err.contains("WMS_NAS_READONLY"));
     }
 
     #[test]
-    fn writable_mode_allows_when_explicitly_enabled() {
+    fn writable_mode_allows_writes() {
         READ_ONLY.store(false, Ordering::SeqCst);
         assert!(ensure_writable("移动素材").is_ok());
-        READ_ONLY.store(true, Ordering::SeqCst);
     }
 
     #[test]
@@ -101,7 +100,8 @@ mod tests {
             "video_post_reject",
             "art_post_approve_ops",
             "art_post_approve_sales",
-            "art_post_reject",
+            "art_post_reject_ops",
+            "art_post_reject_sales",
         ] {
             assert!(!is_read_only_action(action), "{action} 应被只读模式拦截");
         }

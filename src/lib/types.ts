@@ -24,6 +24,8 @@ export interface BootstrapResponse {
   /** 当前实际使用的库与主机（由后端按 DB_SWITCH 决定）。 */
   db_name: string;
   db_host: string;
+  /** 当前库是否生产库（真数据）。登录页底部标签据此标「生产 / 测试」。 */
+  db_prod: boolean;
 }
 
 /** 工单行：字段直接平铺（rust 侧 `#[serde(flatten)]`）。 */
@@ -133,6 +135,42 @@ export interface SettingsSnapshot {
   users: UserRecord[];
   notifications?: LineNotificationView[];
   features?: FeatureSettingsView;
+}
+
+/** 管理员密码状态（只报是否已设置与生效来源，绝不含密码或摘要）。 */
+export interface AdminPasswordStatus {
+  /** 库里是否已存密码摘要 */
+  stored_in_db: boolean;
+  /** `.env` / 环境变量 / 凭据管理器里是否还有 ADMIN_PASSWORD */
+  env_configured: boolean;
+  /** 两处任一有值 → 可登录 */
+  configured: boolean;
+  /** 当前生效来源：database / env / none */
+  source: "database" | "env" | "none" | string;
+}
+
+/** 一个可切换的数据库目标（不含密码）。 */
+export interface DbTargetView {
+  /** 稳定标识，切换时回传这个值 */
+  switch: string;
+  name: string;
+  user: string;
+  label: string;
+  /** 是否生产库（真数据）。前端据此在选择时给出显式警告。 */
+  prod: boolean;
+  /** 该库的密码是否已配置 */
+  password_configured: boolean;
+  /** 是否为当前生效的库 */
+  active: boolean;
+}
+
+/** 数据库切换结果。 */
+export interface DbSwitchOutcome {
+  ok: boolean;
+  /** 失败原因（ok=false 时非空）；成功时说明切到了哪个库 */
+  message: string;
+  db_name: string;
+  db_host: string;
 }
 
 /** 数据库检查：单项结果。level 决定配色（ok / warn / error）。 */

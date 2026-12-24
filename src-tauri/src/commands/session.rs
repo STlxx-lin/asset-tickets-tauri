@@ -42,12 +42,19 @@ pub async fn recent_logs(
     user_name: Option<String>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     // 空串按「不过滤」处理：前端在未登录或管理员时传 null
     let filter = user_name.filter(|name| !name.trim().is_empty());
     db::get_recent_logs_for(pool, filter.as_deref(), limit.unwrap_or(100)).await
 }
 
-/// Admin login: an empty `ADMIN_PASSWORD` rejects every attempt (same as the Python version).
+/// Admin login.
+///
+/// 密码来源按优先级判定：
+/// 1. `app_system_settings.admin_password_hash`（设置页在线设置的摘要）——库里有就用库里的
+/// 2. `.env` / 环境变量 / 凭据管理器的 `ADMIN_PASSWORD`——首次初始化与应急回退
+/// 两处都没有 → 拒绝一切管理员登录（不放松）。
+///
 /// 爆破防护：连续失败按 2^n 秒退避（上限 5 分钟），成功即清零。
 /// 成功与失败都写审计日志（不写密码本身）。
 #[tauri::command]
@@ -55,7 +62,7 @@ pub async fn admin_login(
     state: State<'_, Arc<AppState>>,
     payload: AdminAuth,
 ) -> Result<LoginVerdict, String> {
-    let audit_ip = local_ip::detect("", &state.config.db_host);
+    let audit_ip = local_ip::detect("", &state.config().db_host);
     {
         let guard = state.login_failures().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(until) = guard.1 {
@@ -69,19 +76,34 @@ pub async fn admin_login(
             }
         }
     }
-    if state.config.pw.is_empty() {
+
+    // 库里存了摘要就用库里的；读库失败按「没存」处理，继续走 .env 回退。
+    let stored_hash = match state.pool() {
+        Some(pool) => db::load_admin_password_hash(&pool).await,
+        None => None,
+    };
+    let env_pw = state.config().pw.trim().to_string();
+
+    let verified = if let Some(hash) = stored_hash.as_deref() {
+        db::verify_password(&payload.secret, hash)
+    } else if env_pw.is_empty() {
         return Ok(LoginVerdict {
             ok: false,
-            error: Some(String::from("未配置管理员密码（请检查 .env 中的 ADMIN_PASSWORD）")),
+            error: Some(String::from(
+                "未配置管理员密码（请在设置页设置，或检查 .env 中的 ADMIN_PASSWORD）",
+            )),
             token: None,
         });
-    }
-    if constant_time_eq(&payload.secret, &state.config.pw) {
+    } else {
+        constant_time_eq(&payload.secret, &env_pw)
+    };
+
+    if verified {
         if let Ok(mut guard) = state.login_failures().lock() {
             *guard = (0, None);
         }
-        if let Some(pool) = state.pool.as_ref() {
-            db::audit(pool, "admin_login_ok", "管理员登录成功", &audit_ip).await;
+        if let Some(pool) = state.pool() {
+            db::audit(&pool, "admin_login_ok", "管理员登录成功", &audit_ip).await;
         }
         Ok(LoginVerdict {
             ok: true,
@@ -97,8 +119,8 @@ pub async fn admin_login(
             guard.0
         };
         let _ = fails;
-        if let Some(pool) = state.pool.as_ref() {
-            db::audit(pool, "admin_login_fail", "管理员登录失败（密码错误）", &audit_ip).await;
+        if let Some(pool) = state.pool() {
+            db::audit(&pool, "admin_login_fail", "管理员登录失败（密码错误）", &audit_ip).await;
         }
         Ok(LoginVerdict {
             ok: false,
@@ -178,6 +200,7 @@ pub struct LogFacets {
 #[tauri::command]
 pub async fn log_facets(state: State<'_, Arc<AppState>>) -> Result<LogFacets, String> {
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let roles = db::get_roles(pool).await?;
     let action_types = db::get_action_types(pool).await.unwrap_or_default();
     let user_names = db::get_user_names(pool).await.unwrap_or_default();
@@ -197,7 +220,8 @@ pub async fn db_check(
 ) -> Result<db::DbCheckReport, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
-    db::check_database(pool, &state.config.db_name, &state.config.db_host).await
+    let pool = pool.as_ref();
+    db::check_database(pool, &state.config().db_name, &state.config().db_host).await
 }
 
 #[derive(Debug, Deserialize)]
@@ -219,9 +243,10 @@ pub async fn db_fix(
     let kind = db::FixKind::parse(args.key.trim())
         .ok_or_else(|| format!("不支持的修复项: {}（只允许结构修复）", args.key))?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let outcome = db::apply_fix(pool, kind).await?;
     // 结构变更留痕，便于事后追溯谁在什么时候改过库结构
-    let audit_ip = local_ip::detect("", &state.config.db_host);
+    let audit_ip = local_ip::detect("", &state.config().db_host);
     db::audit(
         pool,
         "db_fix",
@@ -262,6 +287,7 @@ pub async fn log_page(
 ) -> Result<db::LogPage, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     db::find_logs(
         pool,
         &args.filter,

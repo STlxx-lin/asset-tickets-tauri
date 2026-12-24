@@ -3,7 +3,7 @@
 use serde::Serialize;
 use sqlx::MySqlPool;
 
-use super::Str;
+use super::{load_admin_password_hash, Str};
 
 
 // ---------------------------------------------------------------------------
@@ -148,6 +148,19 @@ async fn check_required_tables(pool: &MySqlPool, items: &mut Vec<CheckItem>) -> 
     Ok(())
 }
 
+/// 返回缺失的必需表名（空表示齐全）。
+///
+/// 供切换数据库前的探测使用：目标库若缺表，切过去也是不可用状态，不如不切。
+pub async fn missing_required_tables(pool: &MySqlPool) -> Result<Vec<Str>, Str> {
+    let mut missing = Vec::new();
+    for table in REQUIRED_TABLES {
+        if !table_exists(pool, table).await? {
+            missing.push(table.to_string());
+        }
+    }
+    Ok(missing)
+}
+
 /// 2. 迁移 001 / 004 的产物是否到位（两者都能一键修复）。
 async fn check_migrations(pool: &MySqlPool, items: &mut Vec<CheckItem>) -> Result<(), Str> {
     if table_exists(pool, "mcs_by_takuya_audit").await? {
@@ -173,6 +186,56 @@ async fn check_migrations(pool: &MySqlPool, items: &mut Vec<CheckItem>) -> Resul
             "缺失：成品路径无法保存（可点右侧「修复」添加可空列）",
             FixKind::EditProductPathColumn,
         );
+    }
+    Ok(())
+}
+
+/// 3. 管理员密码落库状态：设置表是否就绪、库内密码是否已设置、摘要格式是否可用。
+///
+/// 密码摘要本身绝不进入报告（只报「已设置/未设置」与格式是否合法）。
+async fn check_admin_password(pool: &MySqlPool, items: &mut Vec<CheckItem>) -> Result<(), Str> {
+    if !table_exists(pool, "app_system_settings").await? {
+        push_fixable(
+            items,
+            "管理员密码",
+            "设置表 app_system_settings",
+            "warn",
+            "未建立：管理员密码只能依赖 .env（可点右侧「修复」建立设置表）",
+            FixKind::SystemSettingsTable,
+        );
+        return Ok(());
+    }
+    push(items, "管理员密码", "设置表 app_system_settings", "ok", "存在");
+
+    match load_admin_password_hash(pool).await {
+        Some(hash) => {
+            // 格式自检：算法前缀 + 4 段结构。格式不对时登录会一律失败，必须标出来。
+            let well_formed = hash.starts_with("pbkdf2_sha256$") && hash.split('$').count() == 4;
+            if well_formed {
+                push(
+                    items,
+                    "管理员密码",
+                    "库内管理员密码",
+                    "ok",
+                    "已设置（登录优先用库内密码，.env 仅作回退）",
+                );
+            } else {
+                push(
+                    items,
+                    "管理员密码",
+                    "库内管理员密码",
+                    "error",
+                    "摘要格式无法识别，管理员登录会一直失败：请在设置页重设密码",
+                );
+            }
+        }
+        None => push(
+            items,
+            "管理员密码",
+            "库内管理员密码",
+            "warn",
+            "未设置：当前只能依赖 .env 的 ADMIN_PASSWORD；建议在设置页设置以便在线修改",
+        ),
     }
     Ok(())
 }
@@ -388,6 +451,7 @@ pub async fn check_database(
 
     check_required_tables(pool, &mut items).await?;
     check_migrations(pool, &mut items).await?;
+    check_admin_password(pool, &mut items).await?;
     check_indexes(pool, &mut items).await?;
     check_consistency(pool, &mut items).await?;
     let tables = table_stats(pool).await?;
@@ -423,16 +487,18 @@ pub enum FixKind {
     EditProductPathColumn,
     LogsOrderTimeIndex,
     LogsActionTimeIndex,
+    SystemSettingsTable,
 }
 
 impl FixKind {
-    /// 从标识符解析。只接受下面这四个固定值，拒绝其他任何输入。
+    /// 从标识符解析。只接受下面这五个固定值，拒绝其他任何输入。
     pub fn parse(key: &str) -> Option<Self> {
         match key {
             "audit_table" => Some(Self::AuditTable),
             "edit_product_path" => Some(Self::EditProductPathColumn),
             "logs_order_time_index" => Some(Self::LogsOrderTimeIndex),
             "logs_action_time_index" => Some(Self::LogsActionTimeIndex),
+            "system_settings_table" => Some(Self::SystemSettingsTable),
             _ => None,
         }
     }
@@ -443,6 +509,7 @@ impl FixKind {
             Self::EditProductPathColumn => "edit_product_path",
             Self::LogsOrderTimeIndex => "logs_order_time_index",
             Self::LogsActionTimeIndex => "logs_action_time_index",
+            Self::SystemSettingsTable => "system_settings_table",
         }
     }
 
@@ -452,6 +519,7 @@ impl FixKind {
             Self::EditProductPathColumn => "为工单表添加 edit_product_path 列",
             Self::LogsOrderTimeIndex => "为日志表建索引 idx_logs_order_time(order_id, 时间)",
             Self::LogsActionTimeIndex => "为日志表建索引 idx_logs_action_time(action_type, 时间)",
+            Self::SystemSettingsTable => "建立系统设置表 app_system_settings（管理员密码等设置）",
         }
     }
 }
@@ -459,11 +527,12 @@ impl FixKind {
 /// 全部可修复项（供测试遍历验证幂等；前端展示依赖检查结果里的 `fix_key`）。
 #[cfg(test)]
 #[allow(dead_code)]
-pub const FIXABLE: [FixKind; 4] = [
+pub const FIXABLE: [FixKind; 5] = [
     FixKind::AuditTable,
     FixKind::EditProductPathColumn,
     FixKind::LogsOrderTimeIndex,
     FixKind::LogsActionTimeIndex,
+    FixKind::SystemSettingsTable,
 ];
 
 /// 单项修复结果。
@@ -524,6 +593,24 @@ pub async fn apply_fix(pool: &MySqlPool, kind: FixKind) -> Result<FixOutcome, St
             outcome.applied = true;
             outcome.message = Str::from("已添加（可空列，不影响现有数据）");
         }
+        FixKind::SystemSettingsTable => {
+            if table_exists(pool, "app_system_settings").await? {
+                outcome.message = Str::from("已存在，无需修复");
+                return Ok(outcome);
+            }
+            sqlx::query(
+                "CREATE TABLE IF NOT EXISTS app_system_settings ( \
+                    setting_key VARCHAR(100) PRIMARY KEY, \
+                    setting_value VARCHAR(1000) NOT NULL DEFAULT '', \
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP \
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4",
+            )
+            .execute(pool)
+            .await
+            .map_err(|err| format!("建立设置表失败: {err}"))?;
+            outcome.applied = true;
+            outcome.message = Str::from("已建立（之后可在设置页设置管理员密码）");
+        }
         FixKind::LogsOrderTimeIndex | FixKind::LogsActionTimeIndex => {
             if !table_exists(pool, "mcs_by_takuya_logs").await? {
                 return Err(String::from("日志表不存在，无法建索引"));
@@ -581,20 +668,22 @@ mod tests {
     use super::{FixKind, FIXABLE};
 
     #[test]
-    fn parse_accepts_exactly_the_four_fixable_keys() {
+    fn parse_accepts_every_fixable_key() {
         for kind in FIXABLE {
             assert_eq!(FixKind::parse(kind.key()), Some(kind), "key 反解失败: {}", kind.key());
         }
-        assert_eq!(FIXABLE.len(), 4, "可修复项表长度变了就要同步这里与前端");
+        // 可修复项增加/删除时，这里与前端 `DbFixOutcome` 的渲染顺序要一起改
+        assert_eq!(FIXABLE.len(), 5, "可修复项表长度变了就要同步这里与前端");
     }
 
     #[test]
     fn parse_rejects_anything_else() {
-        // 前端可能传来任意字符串；除四个固定值外一律 None，不做前缀/大小写宽容
+        // 前端可能传来任意字符串；除白名单固定值外一律 None，不做前缀/大小写宽容
         for bad in [
             "", "audit", "Audit_Table", "AUDIT_TABLE", "audit_table ", " audit_table",
             "logs_order_time", "idx_logs_order_time", "logs_action_time_index_x", "drop table",
-            "audit_table;DROP", "../audit_table",
+            "audit_table;DROP", "../audit_table", "system_settings", "app_system_settings",
+            "System_Settings_Table",
         ] {
             assert_eq!(FixKind::parse(bad), None, "不应接受 {bad:?}");
         }
@@ -617,7 +706,8 @@ mod tests {
                 "audit_table",
                 "edit_product_path",
                 "logs_order_time_index",
-                "logs_action_time_index"
+                "logs_action_time_index",
+                "system_settings_table"
             ],
             "顺序与 FIXABLE 必须一致，前端按这个顺序渲染修复按钮"
         );

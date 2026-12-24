@@ -6,7 +6,6 @@ use sqlx::{MySqlPool, Row};
 
 use crate::progress::{LogEvidence, ProgressInput};
 
-use super::health::column_exists;
 use super::{row_to_json, Str, ORDER_COLUMNS, ORDER_JOINS};
 
 
@@ -35,24 +34,32 @@ pub async fn get_work_orders(
 }
 
 /// One order, re-read before opening the detail drawer.
+///
+/// `expected_at` 是后加的列，老库没有。直接先按「有列」查询，
+/// 只在 `MySQL` 报 Unknown column 时降级重试——省掉每次打开详情
+/// 都先打一次 `information_schema` 的探测往返。
 pub async fn get_work_order_by_id(
     pool: &MySqlPool,
     order_id: &str,
 ) -> Result<Option<serde_json::Value>, Str> {
-    let has_expected_at = column_exists(pool, "mcs_by_takuya_work_orders", "expected_at")
-        .await
-        .unwrap_or(false);
-    let cols = if has_expected_at {
-        format!("{ORDER_COLUMNS}, wo.expected_at")
-    } else {
-        ORDER_COLUMNS.to_string()
+    let sql = format!("SELECT {ORDER_COLUMNS}, wo.expected_at {ORDER_JOINS} WHERE wo.id = ?");
+    let row = match sqlx::query(&sql).bind(order_id).fetch_optional(pool).await {
+        Ok(row) => row,
+        Err(err) => {
+            let text = err.to_string();
+            if text.contains("Unknown column") && text.contains("expected_at") {
+                let fallback =
+                    format!("SELECT {ORDER_COLUMNS} {ORDER_JOINS} WHERE wo.id = ?");
+                sqlx::query(&fallback)
+                    .bind(order_id)
+                    .fetch_optional(pool)
+                    .await
+                    .map_err(|err| format!("查询工单 {order_id} 失败: {err}"))?
+            } else {
+                return Err(format!("查询工单 {order_id} 失败: {err}"));
+            }
+        }
     };
-    let sql = format!("SELECT {cols} {ORDER_JOINS} WHERE wo.id = ?");
-    let row = sqlx::query(&sql)
-        .bind(order_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|err| format!("查询工单 {order_id} 失败: {err}"))?;
     Ok(row.as_ref().map(row_to_json))
 }
 
@@ -114,41 +121,51 @@ pub const PROGRESS_ACTIONS: [&str; 7] = [
 
 /// Logs of the given orders, used only to derive progress labels.
 /// 只在 SQL 里取进度相关的 7 类动作，避免把整张日志表的相关行拉回来。
+///
+/// 分块并发：MySQL 占位符有上限，工单多时一次性 IN 上千个 ID 会被拒；
+/// 按 400 一块切分，块间并发（连接池内），把多块 RTT 折成一块的时间。
 pub async fn get_logs_by_order_ids(
     pool: &MySqlPool,
     order_ids: &[Str],
 ) -> Result<Vec<LogEvidence>, Str> {
-    // MySQL 的占位符/绑定参数有上限，工单多时一次性 IN 上千个 ID 既慢又可能被拒；
-    // 按 400 一块切分，块之间并发查询后合并。
     const CHUNK: usize = 400;
     if order_ids.is_empty() {
         return Ok(Vec::new());
     }
     let act_marks = vec!["?"; PROGRESS_ACTIONS.len()].join(",");
-    let mut all: Vec<LogEvidence> = Vec::new();
 
-    for chunk in order_ids.chunks(CHUNK) {
-        let id_marks = vec!["?"; chunk.len()].join(",");
-        // 线上 `timestamp` 列是 TIMESTAMP，sqlx 不允许直接解码进 NaiveDateTime（只认 DATETIME），
-        // 硬解会在运行时 panic 并让整个命令永不返回；显式 CAST 成 DATETIME 再取。
-        let sql = format!(
-            "SELECT order_id, role, user_name, action_type, details, \
-             CAST(timestamp AS DATETIME) AS log_time \
-             FROM mcs_by_takuya_logs \
-             WHERE order_id IN ({id_marks}) AND action_type IN ({act_marks}) \
-             ORDER BY timestamp DESC"
-        );
-        let mut query = sqlx::query(&sql);
-        for order_id in chunk {
-            query = query.bind(order_id);
-        }
-        for action in PROGRESS_ACTIONS {
-            query = query.bind(action);
-        }
-        let rows = query
-            .fetch_all(pool)
-            .await
-            .map_err(|err| format!("查询工单日志失败: {err}"))?;
+    let chunks: Vec<&[Str]> = order_ids.chunks(CHUNK).collect();
+    let mut futures = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let act_marks = act_marks.clone();
+        // SQL 字符串在 async 块内部构造：query 持有对它的借用，
+        // 块自持字符串直到查询完成，borrow 才不会悬垂。
+        futures.push(async move {
+            let id_marks = vec!["?"; chunk.len()].join(",");
+            // 线上 `timestamp` 列是 TIMESTAMP，sqlx 不允许直接解码进 NaiveDateTime（只认 DATETIME），
+            // 硬解会在运行时 panic 并让整个命令永不返回；显式 CAST 成 DATETIME 再取。
+            let sql = format!(
+                "SELECT order_id, role, user_name, action_type, details, \
+                 CAST(timestamp AS DATETIME) AS log_time \
+                 FROM mcs_by_takuya_logs \
+                 WHERE order_id IN ({id_marks}) AND action_type IN ({act_marks}) \
+                 ORDER BY timestamp DESC"
+            );
+            let mut query = sqlx::query(&sql);
+            for order_id in chunk {
+                query = query.bind(order_id);
+            }
+            for action in PROGRESS_ACTIONS {
+                query = query.bind(action);
+            }
+            query.fetch_all(pool).await
+        });
+    }
+
+    let results = futures::future::join_all(futures).await;
+    let mut all: Vec<LogEvidence> = Vec::new();
+    for rows in results {
+        let rows = rows.map_err(|err| format!("查询工单日志失败: {err}"))?;
         all.extend(rows.iter().map(|row| LogEvidence {
             order_id: row.get::<Option<Str>, _>("order_id"),
             action_type: row

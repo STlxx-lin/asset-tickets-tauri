@@ -50,6 +50,7 @@ pub async fn order_create(
     args: CreateOrderArgs,
 ) -> Result<CreateResult, String> {
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     // 管理员可代任意建单角色（含采购）新建工单；普通用户按本机 IP 反查得到自己的角色
     let actor = if state.require_admin(args.admin_token).is_ok() {
         let role = args.role.trim();
@@ -60,7 +61,7 @@ pub async fn order_create(
             Ok(user) => (format!("{}（代办）", user.name), user.ip),
             Err(_) => (
                 String::from("管理员（代办）"),
-                local_ip::detect("", &state.config.db_host),
+                local_ip::detect("", &state.config().db_host),
             ),
         };
         process::Actor {
@@ -75,7 +76,7 @@ pub async fn order_create(
         return Err(format!("角色 {} 不能创建工单", actor.role));
     }
     let order_id = admin_order::create_order(pool, &args.form).await?;
-    let token = orders::api_token(pool, &state.config.api_token).await;
+    let token = orders::api_token(pool, &state.config().api_token).await;
     let payload = remote::CreatePayload {
         id: order_id.clone(),
         model: args.form.model.trim().to_string(),
@@ -124,6 +125,7 @@ pub async fn order_update(
     state.require_admin(args.admin_token)?;
     nas_policy::ensure_writable("编辑工单（可能迁移目录）")?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let order_id = args
         .form
         .id

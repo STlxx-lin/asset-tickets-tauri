@@ -86,7 +86,7 @@ pub fn list_media(root: &Path, limit: usize) -> Vec<MediaFile> {
 }
 
 /// 按 MIME 推断，只允许浏览器能直接渲染的媒体类型。
-fn mime_of(ext: &str) -> Option<&'static str> {
+pub(crate) fn mime_of(ext: &str) -> Option<&'static str> {
     Some(match ext {
         ".jpg" | ".jpeg" => "image/jpeg",
         ".png" => "image/png",
@@ -94,6 +94,7 @@ fn mime_of(ext: &str) -> Option<&'static str> {
         ".webp" => "image/webp",
         ".bmp" => "image/bmp",
         ".mp4" => "video/mp4",
+        ".tif" | ".tiff" => "image/tiff",
         ".webm" => "video/webm",
         ".mov" => "video/quicktime",
         ".m4v" => "video/x-m4v",

@@ -21,3 +21,7 @@ export const LazyDbCheckPanel = lazy(() =>
 export const LazyReportCenter = lazy(() =>
   import("./ReportCenter").then((m) => ({ default: m.ReportCenter })),
 );
+
+export const LazyCompletedGallery = lazy(() =>
+  import("./CompletedGallery").then((m) => ({ default: m.CompletedGallery })),
+);

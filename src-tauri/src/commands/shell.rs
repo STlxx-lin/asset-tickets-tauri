@@ -84,6 +84,7 @@ pub async fn order_feedback(
 ) -> Result<String, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let order = orders::get_order_brief(pool, &args.order_id)
         .await?
         .ok_or_else(|| format!("工单{}不存在（可能已被删除），请刷新工单列表", args.order_id))?;
@@ -105,7 +106,7 @@ pub async fn order_feedback(
         project_type: text_of("project_type"),
         project_content: text_of("project_content"),
     };
-    let token = orders::api_token(pool, &state.config.api_token).await;
+    let token = orders::api_token(pool, &state.config().api_token).await;
     let outcome = remote::create_order(&payload, &token).await;
     match &outcome {
         Ok(()) => {
@@ -137,6 +138,7 @@ pub async fn report_overview(
     scope: crate::reports::ReportScope,
 ) -> Result<crate::reports::ReportOverview, String> {
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     crate::reports::overview(pool, &scope).await
 }
 

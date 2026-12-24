@@ -18,6 +18,7 @@ fn empty_state() -> AppState {
         db_port: 3306,
         db_name: String::from("cs1"),
         db_user: String::from("cs1"),
+        db_switch: String::from("db2"),
         env_source: None,
     })
 }
@@ -74,7 +75,7 @@ fn named_table_kind_is_validated() {
 fn role_action_pairs_are_whitelisted() {
     assert!(flow::role_action_allowed("美工", "art_claim"));
     assert!(!flow::role_action_allowed("美工", "art_post_approve_ops"));
-    assert!(flow::role_action_allowed("美工后期审批", "art_post_reject"));
+    assert!(flow::role_action_allowed("美工后期审批", "art_post_reject_ops"));
     assert!(!flow::role_action_allowed("运营", "edit_claim"));
     // 采购只建单不办理：任何 photo_ 动作都不应放行
     assert!(!flow::role_action_allowed("采购", "photo_upload"));
@@ -170,7 +171,7 @@ fn department_scope_is_exact_not_prefix() {
 
 #[test]
 fn purchase_cannot_process_any_action() {
-    const ACTIONS: [&str; 22] = [
+    const ACTIONS: [&str; 23] = [
         "photo_upload",
         "photo_distribute_image",
         "photo_distribute_video",
@@ -192,7 +193,8 @@ fn purchase_cannot_process_any_action() {
         "video_post_reject",
         "art_post_approve_ops",
         "art_post_approve_sales",
-        "art_post_reject",
+        "art_post_reject_ops",
+        "art_post_reject_sales",
     ];
     for action in ACTIONS {
         assert!(
@@ -225,7 +227,7 @@ fn each_role_only_gets_its_own_action_prefix() {
             "edit_claim",
             "video_review_approve",
             "video_post_approve",
-            "art_post_reject",
+            "art_post_reject_ops",
         ] {
             let allowed = flow::role_action_allowed(role, action);
             assert_eq!(
@@ -261,6 +263,46 @@ fn purchase_has_no_process_entry() {
 fn purchase_still_creates_orders() {
     // 只建单不办理：新建工单角色里必须有采购
     assert!(maintenance::CREATE_ORDER_ROLES.contains(&process::ROLE_PURCHASE));
+}
+
+#[test]
+fn process_args_accepts_camel_case_product_dir() {
+    // 前端按 camelCase 发 `productDir`（api.ts 的 ProcessRequest），Rust 侧必须照样收下，
+    // 否则 store_dir 恒为空串，六个选目录动作永远回「请先选择存放路径」
+    let args: flow::ProcessArgs = serde_json::from_value(serde_json::json!({
+        "orderId": "261101001",
+        "role": "运营",
+        "action": "ops_claim",
+        "productDir": r"\\dabadoc\02图像部\成品"
+    }))
+    .expect("productDir 键必须能反序列化");
+    assert_eq!(
+        args.product_dir.as_deref(),
+        Some(r"\\dabadoc\02图像部\成品"),
+        "camelCase 的 productDir 必须落到 product_dir"
+    );
+
+    // 旧调用仍按 snake_case 发，alias 不能把它挡掉
+    let legacy: flow::ProcessArgs = serde_json::from_value(serde_json::json!({
+        "orderId": "261101001",
+        "role": "运营",
+        "action": "ops_claim",
+        "product_dir": r"\\dabadoc\02图像部\成品"
+    }))
+    .expect("snake_case 键必须继续可用");
+    assert_eq!(
+        legacy.product_dir.as_deref(),
+        Some(r"\\dabadoc\02图像部\成品")
+    );
+
+    // 不带该键时仍应是 None，不能变成空串
+    let absent: flow::ProcessArgs = serde_json::from_value(serde_json::json!({
+        "orderId": "261101001",
+        "role": "运营",
+        "action": "ops_claim"
+    }))
+    .expect("缺 productDir 也必须能反序列化");
+    assert!(absent.product_dir.is_none());
 }
 
 #[test]

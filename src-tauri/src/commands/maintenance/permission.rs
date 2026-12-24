@@ -37,7 +37,7 @@ pub async fn path_permission_check(
     state.require_admin(args.admin_token)?;
     let departments = if args.departments.is_empty() {
         let pool = state.require_pool()?;
-        db::get_departments(pool).await?
+        db::get_departments(pool.as_ref()).await?
     } else {
         args.departments.clone()
     };

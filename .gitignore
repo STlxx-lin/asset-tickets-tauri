@@ -23,6 +23,7 @@ src-tauri/gen/schemas/
 
 # 工具状态目录（含 hook-state / 历史报告，绝不提交）
 .mimosa/
+.zcode/
 
 # UI 回归产物与历史截图（可随时用脚本重建，不进仓库）
 devlogs2/

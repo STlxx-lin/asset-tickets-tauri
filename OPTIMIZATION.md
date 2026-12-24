@@ -968,6 +968,72 @@ T28 又把列值放进办理弹窗头部，矛盾就从「列表页好看但错�
 退回后的工单会永远停在「后期审核中」，既不符合业务语义，也和审核门禁打架。
 列表页这两列的其余分支顺序、全部标签文案保持不变。
 
+### 3.24 T30 · 运行期切库 / 管理员密码落库 / 后端并发收窄 / UI 回归补两条
+
+这一轮不是「拆文件」也不是「改视觉」，而是三件运维上真正会卡住人的事，外加把新增界面
+纳入离线回归门禁。
+
+**(1) 运行期切换数据库**（新增 `commands/database.rs` + `config.rs` 的 `DbTarget`）
+
+以前换库只能改 `.env` 再重启；现在登录页底部有「测试库 / 生产库」徽标与「切换数据库」入口。
+
+| 决策 | 理由 |
+| --- | --- |
+| 先探测再替换 | `db_switch` 先连目标库 + 查 6 张必需表；**探测失败保持原库不动**并返回原因，不会把应用切成一个连不上/缺表的库 |
+| 不写 `.env` | 切库只在本次运行生效，重启回到 `DB_SWITCH` 指定的库；「切错了重启就恢复」比「写错文件再手改」可靠 |
+| 清管理员会话 | 库里的密码摘要属于旧库，换库后旧令牌不该继续有效 |
+| `Arc<MySqlPool>` + `RwLock` | `AppState` 的配置与池都改成可整体替换；读方拿的是 `Arc` 克隆，老池子在最后一批查询结束后自行释放，进行中的请求不被打断 |
+| `prod` 标记由后端给 | 「哪个库是生产」写在 `DB_TARGETS` 里，前端只按 `prod` 渲染警示与二次确认，不在前端再比一次字符串 |
+
+**(2) 管理员密码存数据库**（新增 `db/admin_auth.rs`）
+
+| 项 | 实现 |
+| --- | --- |
+| 存储 | `app_system_settings.admin_password_hash`，`pbkdf2_sha256$<迭代>$<salt>$<hash>`（PBKDF2-HMAC-SHA256，210k 次） |
+| 校验顺序 | 库里有摘要就用库里的，没有才回退 `.env` / 环境变量 / 凭据管理器；两处都空仍拒绝一切管理员登录 |
+| salt | 不新增依赖，用「纳秒时间 + 栈地址 + 堆地址 + 进程内计数器」混合后 SHA-256 截断 16 字节 |
+| 测试 | RFC 7914 的 PBKDF2-HMAC-SHA256 向量 + 摘要解析/篡改/迭代次数越界共 5 条 |
+| 检查页 | `db/health.rs` 新增 `check_admin_password`，并把「缺设置表」做成第 5 个可修复项 `system_settings_table` |
+
+**(3) 后端并发与查询收窄**
+
+| 位置 | 改动 | 效果 |
+| --- | --- | --- |
+| `bootstrap` | 用户 / 角色 / 部门 / 最新版本 / 管理员摘要 5 个查询 `tokio::join!` | 把 4 个 RTT 压成 1 个 |
+| `work_order_detail` | 主行 + 时间线 `try_join!`，审核反馈表失败只降级为空 | 老库没有反馈表也能打开详情 |
+| `get_logs_by_order_ids` | 400 ID 分块不变，块间改 `join_all` 并发 | 多块 RTT 折成一块的时间 |
+| `get_user_by_ip` | `TRIM(ip) = ?` 精确查一行，查不到才回退「全表 + trim 匹配」 | 每次办理不再拉整张用户表 |
+| `get_work_order_by_id` | `expected_at` 直接按「有列」查，只在 `Unknown column` 时降级重试 | 省掉每次详情的 `information_schema` 探测 |
+| 连接池 | `min_connections(2)` / `max_connections(10)` | 温手 + 给上面的并发留余量 |
+
+**(4) 两处「看着像小问题、实际会漂」的修正**
+
+- `useVirtualRows` 的 `rowHeight` 是假设值，占位高度按它算；实际行高若被 `td` 内边距撑高，
+  上千行的累积误差会让滚动条滑块长度一直漂。`app.css` 给 `.wms-table-row > td` 也锁 32px，
+  并把「这个值必须与 `rowHeight` 一致」写进两处注释。
+- Vite 开发端口 `1420` 落在 Windows winnat/Hyper-V 的动态保留区间，会 `EACCES`；改 14200，
+  `vite.config.ts` 与 `src-tauri/tauri.conf.json` 的 `build.devUrl` 同步。
+
+**(5) UI 回归 6 → 8**
+
+新增两条脚本并收进 `scripts/ui-verify.mjs` 的 `CHECKS`：
+
+| 脚本 | 断言 |
+| --- | --- |
+| `ui-check-db-switch` | 底部徽标是「测试库」；弹窗顺序是测试库在前、生产库在后；默认选中当前库时按钮禁用；选生产库出现警告且按钮被锁；勾选确认后放开；点切换后弹窗关闭并给出「已切换到 …」 |
+| `ui-check-db-prod-active` | 当前是生产库时徽标文案为「生产库」且用 `text-error-primary`；弹窗默认停在生产库；从生产库切回测试库**不需要**二次确认 |
+
+两条脚本原来只 `console.log` 出观察值、端口写死 1420、输出目录写死临时路径；现在改成
+`assert` 硬断言 + `${argv[3]}` 约定，失败即退出码 1，`npm run test:ui` 会整体报红。
+
+#### 验证
+
+```
+npm run verify        # 6/6 全绿（typecheck / Biome / build / cargo check / clippy pedantic / 全量测试）
+npm run test:ui       # 8/8 全绿（含上面两条新脚本）
+cargo test --all-targets  →  465 passed / 0 failed（lib 156 + 各集成二进制）
+```
+
 ## 四、需要如实说明的十三件事
 
 ### 4.1 CSS 体积 +4.03 kB（180.47 → 184.50 kB，+2.2%）

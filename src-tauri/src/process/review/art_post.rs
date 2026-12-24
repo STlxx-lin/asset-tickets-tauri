@@ -186,7 +186,7 @@ pub(crate) fn other_label(side: &str) -> &'static str {
     }
 }
 
-/// 美工后期审批退回：`art_status`='美工后期重新制作'。
+/// 美工后期审批退回：只退指定一侧（`ops` / `sales`），`art_status`='美工后期重新制作'。
 pub async fn art_post_reject(
     pool: &MySqlPool,
     order: &OrderBrief,
@@ -205,8 +205,9 @@ pub async fn art_post_reject(
     let key = key_of(order);
     let transit = paths::art_post_transit(&key);
     let dir = match side {
+        "ops" => transit.join("01运营"),
         "sales" => transit.join("02销售"),
-        _ => transit.join("01运营"),
+        other => return Err(format!("未知审批侧: {other}")),
     };
     let items: Vec<files::RelPath> = files::filter_by_extension(
         files::inventory(&dir).items,

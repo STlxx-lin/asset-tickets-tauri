@@ -23,17 +23,21 @@ import { Switch } from "@/components/base/switch/switch";
 import { Tabs, TabList, Tab, TabPanel } from "@/components/base/tabs/tabs";
 import { cx } from "@/utils/cx";
 import {
+  settingsAdminPasswordStatus,
   settingsAddNamed,
+  settingsClearAdminPassword,
   settingsDeleteUser,
   settingsRemoveNamed,
   settingsSaveApiToken,
   settingsSaveFeatures,
   settingsSaveNotification,
   settingsSaveUser,
+  settingsSetAdminPassword,
   settingsSnapshot,
   settingsTestNotification,
 } from "../lib/api";
 import type {
+  AdminPasswordStatus,
   FeatureSettingsView,
   LineNotificationView,
   SettingsSnapshot,
@@ -346,6 +350,174 @@ const DEFAULT_FEATURES: FeatureSettingsView = {
   api_token_set: false,
   api_token_hint: null,
 };
+
+/** 管理员密码面板：把密码存进数据库（PBKDF2 摘要），支持在线修改与回退到 .env。 */
+function AdminPasswordPanel({
+  adminToken,
+  onFlash,
+}: {
+  adminToken: number;
+  onFlash: (tone: "ok" | "error", text: Text) => void;
+}) {
+  const [status, setStatus] = useState<AdminPasswordStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  const refresh = useCallback(async () => {
+    setLoading(true);
+    try {
+      setStatus(await settingsAdminPasswordStatus(adminToken));
+    } catch (err) {
+      onFlash("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [adminToken, onFlash]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const handleSave = async () => {
+    const trimmed = password.trim();
+    if (!trimmed) {
+      onFlash("error", "请先输入新密码");
+      return;
+    }
+    if (trimmed.length < 6) {
+      onFlash("error", "新密码至少 6 位");
+      return;
+    }
+    if (trimmed !== confirm.trim()) {
+      onFlash("error", "两次输入的密码不一致");
+      return;
+    }
+    setSaving(true);
+    try {
+      const next = await settingsSetAdminPassword(adminToken, trimmed, confirm.trim());
+      setStatus(next);
+      setPassword("");
+      setConfirm("");
+      onFlash("ok", "管理员密码已保存到数据库");
+    } catch (err) {
+      onFlash("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClear = async () => {
+    setClearing(true);
+    try {
+      const next = await settingsClearAdminPassword(adminToken);
+      setStatus(next);
+      onFlash(
+        "ok",
+        next.env_configured
+          ? "已清除数据库密码，登录回退到 .env 的 ADMIN_PASSWORD"
+          : "已清除数据库密码；.env 也没有配置，管理员登录已无人可用",
+      );
+    } catch (err) {
+      onFlash("error", err instanceof Error ? err.message : String(err));
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const sourceLabel = (() => {
+    if (!status) return loading ? "读取中..." : "未知";
+    if (status.source === "database") return "数据库（优先）";
+    if (status.source === "env") return ".env 回退";
+    return "未配置";
+  })();
+
+  return (
+    <section className="space-y-3 rounded-xl border border-separator-border bg-background-primary-default p-5">
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-semibold text-accent-500">管理员密码</span>
+        <span
+          className={cx(
+            "font-mono text-caption-2-regular tracking-normal leading-normal",
+            status?.configured ? "text-text-secondary" : "text-text-error-primary",
+          )}
+        >
+          当前生效：{sourceLabel}
+        </span>
+      </div>
+      <p className="text-xs text-text-secondary">
+        密码以 PBKDF2-SHA256 摘要存进数据库的 <code>app_system_settings</code>，不存明文、不回显。
+        库里有值时登录优先用库里的密码；清除后回退到 <code>.env</code> 的 <code>ADMIN_PASSWORD</code>。
+      </p>
+
+      {status ? (
+        <div className="flex flex-wrap gap-x-6 gap-y-1 text-[11px] text-text-secondary">
+          <span>数据库：{status.stored_in_db ? "已设置" : "未设置"}</span>
+          <span>.env：{status.env_configured ? "已配置" : "未配置"}</span>
+        </div>
+      ) : null}
+
+      <div className="flex items-end gap-2">
+        <div className="flex-1">
+          <span className="flex flex-col gap-1 text-[11px] text-text-secondary">
+            新密码
+            <Input
+              aria-label="管理员新密码"
+              type={showPassword ? "text" : "password"}
+              placeholder="至少 6 位"
+              value={password}
+              onChange={setPassword}
+            />
+          </span>
+        </div>
+        <div className="flex-1">
+          <span className="flex flex-col gap-1 text-[11px] text-text-secondary">
+            确认新密码
+            <Input
+              aria-label="确认管理员新密码"
+              type={showPassword ? "text" : "password"}
+              placeholder="再输入一次"
+              value={confirm}
+              onChange={setConfirm}
+            />
+          </span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-2">
+        <Button
+          variant="primary"
+          size="small"
+          leadingIcon={RiCheckLine}
+          disabled={saving || !password.trim()}
+          onClick={handleSave}
+        >
+          {saving ? "保存中..." : "保存到数据库"}
+        </Button>
+        <Button
+          variant="secondary"
+          size="small"
+          className="shadow-none"
+          onClick={() => setShowPassword((prev) => !prev)}
+        >
+          {showPassword ? "隐藏" : "显示"}
+        </Button>
+        <Button
+          variant="secondary"
+          size="small"
+          className="shadow-none"
+          disabled={clearing || !status?.stored_in_db}
+          onClick={handleClear}
+        >
+          {clearing ? "清除中..." : "清除数据库密码"}
+        </Button>
+      </div>
+    </section>
+  );
+}
 
 /** 功能设置面板：工作流审核开关、成品目录禁止关键字与外部 API Token 更新。 */
 function FeatureManager({
@@ -679,6 +851,7 @@ export function SettingsCenter({ adminToken }: { adminToken: number }) {
           <Tab id="users">用户管理</Tab>
           <Tab id="notifications">通知配置</Tab>
           <Tab id="features">功能设置</Tab>
+          <Tab id="security">安全设置</Tab>
         </TabList>
 
         <TabPanel id="roles" className="min-h-0 flex-1">
@@ -851,6 +1024,12 @@ export function SettingsCenter({ adminToken }: { adminToken: number }) {
             onUpdated={(features) => setSnapshot((prev) => ({ ...prev, features }))}
             onFlash={flash}
           />
+        </TabPanel>
+
+        <TabPanel id="security" className="min-h-0 flex-1">
+          <div className="max-w-2xl space-y-4 pb-4">
+            <AdminPasswordPanel adminToken={adminToken} onFlash={flash} />
+          </div>
         </TabPanel>
       </Tabs>
 

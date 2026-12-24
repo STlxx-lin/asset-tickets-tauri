@@ -32,6 +32,8 @@ pub use inventory::{filter_by_extension, inventory};
 #[allow(unused_imports)]
 pub use media::{asset_url, list_media, resolve_preview_path, MediaFile};
 #[allow(unused_imports)]
+pub(crate) use media::mime_of;
+#[allow(unused_imports)]
 pub use reject::reject_files;
 #[allow(unused_imports)]
 pub use transfer::{transfer, transfer_with_progress};
@@ -118,7 +120,8 @@ impl TransferReport {
     }
 
     pub fn summary(&self) -> String {
-        if self.mode == "move" {
+        // `mode` 由 `Mode::as_text` 写成中文，比较时也走同一处常量，避免两套字面量。
+        if self.mode == Mode::Move.as_text() {
             format!("移动 {} 个，跳过重复 {} 个", self.moved, self.duplicates)
         } else {
             format!("复制 {} 个，跳过重复 {} 个", self.copied, self.duplicates)
@@ -204,6 +207,21 @@ mod tests {
         assert_eq!(report.duplicates, 1);
         assert_eq!(report.moved, 0);
         assert!(src.join("a.jpg").exists(), "重复项不清源（与原版一致：由调用方决定）");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn summary_matches_pipeline_mode() {
+        let root = temp_root("summary");
+        let src = root.join("src");
+
+        write(&src.join("a.jpg"), "aaa");
+        let copied = transfer(&src, &root.join("copied"), &inventory(&src).items, Mode::Copy);
+        assert_eq!(copied.summary(), "复制 1 个，跳过重复 0 个");
+
+        write(&src.join("a.jpg"), "aaa");
+        let moved = transfer(&src, &root.join("moved"), &inventory(&src).items, Mode::Move);
+        assert_eq!(moved.summary(), "移动 1 个，跳过重复 0 个");
         let _ = fs::remove_dir_all(&root);
     }
 

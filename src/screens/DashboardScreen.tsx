@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   RiAddLine,
   RiArrowDownSLine,
@@ -63,13 +63,14 @@ import { TaskPanel } from "../components/TaskPanel";
 import { cx } from "@/utils/cx";
 import {
   LazyDbCheckPanel,
+  LazyCompletedGallery,
   LazyLogsCenter,
   LazyReportCenter,
   LazySettingsCenter,
   LazyVideoScanPanel,
 } from "./lazy";
 
-type Page = "dashboard" | "reports" | "logs" | "settings" | "videoScan" | "dbCheck";
+type Page = "dashboard" | "completed" | "reports" | "logs" | "settings" | "videoScan" | "dbCheck";
 
 /** 日志栏折叠状态的本地存储键。 */
 const LOG_COLLAPSE_KEY = "wms.dashboard.logCollapsed";
@@ -293,9 +294,13 @@ export function DashboardScreen({ boot,
       setError(null);
     }
     try {
-      const orders = await fetchWorkOrders(session.departments, session.adminToken);
+      // 工单列表与最近操作记录互不依赖，并行发起两个 IPC：
+      // 省一次 Tauri IPC 的 round-trip 时间（两端 IPC 序列化都不便宜）。
       // 普通用户只看自己的操作；管理员（没有具体用户身份）看全部
-      const recent = await fetchRecentLogs(100, session.isAdmin ? null : session.userName);
+      const [orders, recent] = await Promise.all([
+        fetchWorkOrders(session.departments, session.adminToken),
+        fetchRecentLogs(100, session.isAdmin ? null : session.userName),
+      ]);
       setAllRows(orders);
       setLogs(recent);
     } catch (err) {
@@ -534,6 +539,7 @@ export function DashboardScreen({ boot,
 
   const navItems: { key: Page; label: Text; adminOnly: boolean }[] = [
     { key: "dashboard", label: "仪表盘", adminOnly: false },
+    { key: "completed", label: "已完成", adminOnly: false },
     { key: "reports", label: "报表中心", adminOnly: false },
     { key: "logs", label: "日志中心", adminOnly: true },
     { key: "videoScan", label: "视频源扫描", adminOnly: true },
@@ -705,6 +711,10 @@ export function DashboardScreen({ boot,
           <LazySettingsCenter adminToken={session.adminToken} />
         ) : page === "dbCheck" && session.isAdmin && session.adminToken ? (
           <LazyDbCheckPanel adminToken={session.adminToken} />
+        ) : page === "completed" ? (
+          <CompletedPageWrap>
+            <LazyCompletedGallery session={{ isAdmin: session.isAdmin, adminToken: session.adminToken, departments: session.departments }} />
+          </CompletedPageWrap>
         ) : page === "reports" ? (
           <LazyReportCenter departments={session.departments} />
         ) : (
@@ -907,9 +917,13 @@ export function DashboardScreen({ boot,
                     </span>
                   </span>
                 </div>
+                {/* ContextMenuTrigger 渲染成 `display: contents`，
+                    它自身的 flex-1 / min-h-0 不参与布局，高度链会在这里断开。
+                    因此把 flex 约束放到内层 div 上：外层的 flex-1 只是占位，
+                    真正撑住高度的是这里的 min-h-0 + flex-1。 */}
                 <ContextMenuTrigger className="block min-h-0 min-w-0 flex-1">
                   <div
-                    className="h-full min-h-0 min-w-0 overflow-hidden rounded-xl border border-separator-border bg-background-primary-default"
+                    className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-separator-border bg-background-primary-default"
                     onContextMenuCapture={(event) => {
                       if (!selectContextRow(event.target)) event.preventDefault();
                     }}
@@ -977,10 +991,16 @@ export function DashboardScreen({ boot,
                           </div>
                         )}
                       >
-                        {/* 窗口化：上占位撑出已滚过的距离 */}
+                        {/* 窗口化：上占位撑出已滚过的距离。
+                            `<tr>` 的 height 只是个建议值，会被 td 的 padding 撑大；
+                            这里用 line-height:0 + 无内边距把它钉成精确像素，
+                            否则总高度会随渲染行数漂移，滚动条长度跟着变。 */}
                         {virtual.padTop > 0 ? (
                           <TableRow aria-hidden className="pointer-events-none border-0">
-                            <TableCell colSpan={8} style={{ height: virtual.padTop, padding: 0 }} />
+                            <TableCell
+                              colSpan={8}
+                              style={{ height: virtual.padTop, padding: 0, lineHeight: 0, fontSize: 0 }}
+                            />
                           </TableRow>
                         ) : null}
                         {visibleRows.map((r) => (
@@ -988,7 +1008,7 @@ export function DashboardScreen({ boot,
                             key={r.id}
                             id={r.id}
                             data-work-order-id={r.id}
-                            className="cursor-default hover:bg-background-secondary-hover selected:bg-accent-500/15"
+                            className="wms-table-row cursor-default hover:bg-background-secondary-hover selected:bg-accent-500/15"
                             onDoubleClick={() => setDetailId(r.id)}
                           >
                             {/* 单元格内容被 truncate 截断时，用内层 span 的 title 提供全文提示 */}
@@ -1020,10 +1040,13 @@ export function DashboardScreen({ boot,
                             </TableCell>
                           </TableRow>
                         ))}
-                        {/* 窗口化：下占位撑出还没滚到的距离 */}
+                        {/* 窗口化：下占位撑出还没滚到的距离（同上，钉成精确像素） */}
                         {virtual.padBottom > 0 ? (
                           <TableRow aria-hidden className="pointer-events-none border-0">
-                            <TableCell colSpan={8} style={{ height: virtual.padBottom, padding: 0 }} />
+                            <TableCell
+                              colSpan={8}
+                              style={{ height: virtual.padBottom, padding: 0, lineHeight: 0, fontSize: 0 }}
+                            />
                           </TableRow>
                         ) : null}
                       </TableBody>
@@ -1281,4 +1304,8 @@ export function DashboardScreen({ boot,
       <Toaster position="top-end" />
     </div>
   );
+}
+
+function CompletedPageWrap({ children }: { children: ReactNode }) {
+  return <div className="h-full min-h-0 w-full">{children}</div>;
 }

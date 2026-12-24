@@ -106,9 +106,18 @@ textarea,
   background: transparent;
 }
 
-/* 工单表格行高 32px：一屏多看几行，同时保证 28px 状态胶囊不贴边 */
+/* 工单表格行高 32px：一屏多看几行，同时保证 28px 状态胶囊不贴边。
+ *
+ * 这个值必须与 useVirtualRows 的 rowHeight 参数**严格一致** ——
+ * 虚拟列表按它算占位高度，一旦实际行高不同（哪怕差 1px），
+ * 上千行的累积误差会让滚动条滑块看起来一直在变小/变长。
+ * 用 height + !important 压住单元格内边距的撑高效果。 */
 .wms-table-row {
   height: 32px;
+}
+.wms-table-row > td {
+  height: 32px;
+  box-sizing: border-box;
 }
 
 /* ---------------------------------------------------------------------------

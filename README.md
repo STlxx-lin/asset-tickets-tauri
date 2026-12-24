@@ -37,7 +37,8 @@ Tauri 2 重构版，**Python 版一行未改**，仍可继续用原仓库维护�
 │  ├─ src/db.rs             数据库访问（对齐 src/core/database.py；工单/日志只读，系统设置可写）
 │  ├─ src/local_ip.rs       本机内网 IP 探测（对齐 database.get_local_ip）
 │  ├─ src/progress.rs       美工/剪辑进度推导（逐行移植 main_window.calculate_*_status）
-│  ├─ src/commands.rs       Tauri 命令：bootstrap / work_orders / work_order_detail / recent_logs / admin_login / resume_admin / admin_logout / log_facets / log_page / settings_* / process_context / process_order / client_log / version_gate
+│  ├─ src/commands.rs       Tauri 命令：bootstrap / work_orders / work_order_detail / recent_logs / admin_login / resume_admin / admin_logout / log_facets / log_page / settings_* / db_targets / db_switch / process_context / process_order / client_log / version_gate
+│  ├─ src/commands/database.rs  运行期切换数据库（先探测目标库，通过才替换连接池）
 │  ├─ src/process.rs        办理流程（9 套角色）：门禁、状态/时间/art_status 写入、文件搬运、日志、通知
 │  ├─ src/files.rs          素材搬运：盘点、复制、移动、退回「不通过」（移动绝不覆盖）
 │  ├─ src/orders.rs         工单写入层：乐观锁单条 UPDATE、日志（含 order_id 回填）、功能开关
@@ -49,7 +50,9 @@ Tauri 2 重构版，**Python 版一行未改**，仍可继续用原仓库维护�
 └─ scripts/
    ├─ cargo90.cmd           带 MSVC 环境 + 1.90 cargo 的构建包装脚本
    ├─ clippy90.cmd          带 MSVC 环境 + 1.90 clippy 的检查包装脚本
-   └─ ui-check.mjs          无头浏览器界面走查（桩掉 Tauri 桥，只验证渲染与交互）
+   ├─ verify.mjs            一键质量门（类型检查 / Biome / 构建 / cargo check / clippy / 测试）
+   ├─ ui-verify.mjs         离线 UI 回归总入口：起自带 dev server，跑全部 ui-check-*.mjs
+   └─ ui-check-*.mjs        无头浏览器界面走查（桩掉 Tauri 桥，只验证渲染与交互）
 ```
 
 ## 二、开发与构建
@@ -63,7 +66,9 @@ Tauri 2 重构版，**Python 版一行未改**，仍可继续用原仓库维护�
 ```bash
 npm install
 
-# 开发（同时启动 Vite 1420 端口与 Tauri 窗口）
+# 开发（同时启动 Vite 14200 端口与 Tauri 窗口）
+# 1420 落在 Windows winnat/Hyper-V 的动态保留区间，会 EACCES；改端口时同步
+# vite.config.ts 的 server.port 与 src-tauri/tauri.conf.json 的 build.devUrl
 npm run tauri dev
 
 # 只跑 Rust 单测 / 静态检查
@@ -84,22 +89,25 @@ npm run tauri build
 ### `.env` 放哪里
 
 查找顺序（先命中者胜）：exe 同目录 → macOS `Contents/Resources` → 仓库根目录 → 当前工作目录。
-环境变量优先于文件。需要的键见 `.env.example`；**`.env` 不会被打包**，部署时放在 exe 旁边。
+环境变量优先于文件。需要的键见 `.env.example`。`tauri.conf.json` 的 `bundle.resources` 会把 `desktop/.env` 打进安装包并释放到 exe 同目录（`scripts/build_release.ps1` 会检查它存在）；运维仍可在目标机器上用 exe 同目录或 `%APPDATA%\素材工单系统\.env` 覆盖。
 
 首次连一个新库要先执行 `src-tauri/migrations/` 下的 000–004；`npm run test:db:it` 会自动建临时库并全部跑一遍，
 也可以手工 `mysql -u<user> -p <库名> < src-tauri/migrations/002_status_history_and_version_lock.sql`。
 
 ### 选哪个库
 
-与 Python 版 `config.DB_SWITCH` 同一套开关，默认 **`db2` = cs1**：
+与 Python 版 `config.DB_SWITCH` 同一套开关，默认 **`db2` = cs1（测试库）**：
 
-| `DB_SWITCH` | 主机 | 库 / 账号 | 密码键 |
-| --- | --- | --- | --- |
-| `db2`（默认） | 192.168.0.54:3306 | `cs1` / `cs1` | `DB2_PASSWORD` |
-| `db1` | 192.168.0.54:3306 | `mcs_by_takuya` / `mcs_by_takuya` | `DB1_PASSWORD` |
+| `DB_SWITCH` | 主机 | 库 / 账号 | 密码键 | 用途 |
+| --- | --- | --- | --- | --- |
+| `db2`（默认） | 192.168.0.54:3306 | `cs1` / `cs1` | `DB2_PASSWORD` | 测试库，随便折腾 |
+| `db1` | 192.168.0.54:3306 | `mcs_by_takuya` / `mcs_by_takuya` | `DB1_PASSWORD` | 生产库，真数据 |
 
-切换方式：在 `.env` 写 `DB_SWITCH=db1`（环境变量同名时优先）。启动日志会打印实际连到的库，
-形如 `数据库连接成功: cs1@192.168.0.54:3306/cs1`，两个库结构相同、行数接近，排查时以此为准。
+切换方式：在 `.env` 写 `DB_SWITCH=db1`（环境变量同名时优先）；也可以在登录页「切换数据库」里临时切，
+那次切换只对本次运行生效，重启回到 `.env` 指定的库。启动日志会打印实际连到的库，
+形如 `数据库连接成功: cs1@192.168.0.54:3306/cs1`，两个库结构相同、只差数据，排查时以此为准。
+
+切到生产库时登录页会要求先勾选确认，再放开「切换」按钮。
 
 ### 自动打包（Windows / macOS）
 
@@ -140,7 +148,7 @@ npm run tauri build
 保留的行为细节（有意对齐，不要随意改）：
 
 - 身份 = 本机 IP 命中 `mcs_by_takuya_users.ip`；同时拥有「视频后期审核」+「美工后期审批」时合并显示「后期审批」
-- 管理员密码为空时拒绝一切管理员登录（不做空密码放行）
+- 管理员密码为空时拒绝一切管理员登录（不做空密码放行）；库内已设密码后以库为准，`.env` 只作回退
 - 工单可见范围 = 用户部门；空部门列表直接返回空，不退化成全表查询
 - 状态筛选同时匹配 `status` 与 `art_status`；需求人为空显示「没有设置」
 - 状态胶囊的百分比与颜色逐项对应原 `StatusProgressDelegate`
@@ -199,7 +207,7 @@ grep -rnE "INSERT|UPDATE|DELETE" src-tauri/src
 | 摄影分发图片 / 视频 | 复制（只搬对应类型） | 摄影师上传目录 → 美工待领取 |
 | 剪辑提交后期审核 | 复制（排除 `源文件`/`不通过`） | 成品目录 → 视频待审核中转 |
 | 剪辑分发运营 / 销售 | 复制（同上） | 成品目录 → 素材中心 |
-| 美工分发运营 / 销售 | 移动 | 成品目录 → 待审批或素材中心 |
+| 美工分发运营 / 销售 | 复制（排除 `源文件`；成品目录为空时拒绝分发） | 成品目录 → 待审批或素材中心 |
 | 运营 / 销售领取素材 | 移动到所选存放目录下的 `工单ID 型号 名称` | 素材中心 |
 | 美工 / 剪辑领取素材 | 移动（只搬图片 / 只搬视频） | 待领取 → 00待处理 |
 | 美工 / 剪辑选成品路径 | 把作品移出素材盘到所选目录 | 00待处理 |
@@ -268,13 +276,13 @@ grep -rnE "INSERT|UPDATE|DELETE" src-tauri/src
 事件通道实现细节：全局静态里**不持有 `AppHandle`**（实测会让测试二进制在启动时
 `STATUS_ENTRYPOINT_NOT_FOUND` 崩溃），改为启动时注入一个闭包作为发送器。
 
-## 五之六、NAS 只读模式（默认开启）
+## 五之六、NAS 读写模式（默认可写）
 
-运维要求：程序**只读取内网共享盘的文件，不做任何修改**。这已是默认行为，不需要额外配置。
+默认**放开写操作**；需要只读时设置环境变量 `WMS_NAS_READONLY=1` 后重启即可。
 
 | 层 | 做法 |
 | --- | --- |
-| 策略开关 | `src-tauri/src/nas_policy.rs`，默认 `READ_ONLY = true` |
+| 策略开关 | `src-tauri/src/nas_policy.rs`，默认 `READ_ONLY = false`（可写）；`WMS_NAS_READONLY=1/true/yes` 切只读 |
 | 命令闸门 | 编辑工单（可能迁移目录）、删除工单、删除路径、清理视频源、以及所有搬运类办理动作，执行前调用 `ensure_writable`，只读模式下直接返回拒绝原因 |
 | 盘根预检 | 删除工单 / 编辑工单（迁移）/ 删除路径 / 清理视频源在碰盘前调用 `permissions::require_volumes`：网络共享整体不可达时直接拒绝，避免「库已删、盘还在」或「库已改名、目录没搬」 |
 | 权限检查 | 改为**纯读取**：只列目录判断可读；不再创建临时探测文件（早期实现会写入后删除，已废弃） |
@@ -284,7 +292,7 @@ grep -rnE "INSERT|UPDATE|DELETE" src-tauri/src
 路径检查（只读扫描）、路径权限检查（只读探测）、创建工单反馈、任务面板、运营「添加产品信息并上架」、
 视频审核/后期审核「通过」（只改状态与日志）。
 
-如确需放开写操作：设置环境变量 `WMS_NAS_READONLY=0` 后重启。启动日志会打印一条警告。
+如确需只读：设置环境变量 `WMS_NAS_READONLY=1` 后重启。启动日志会打印只读提示。
 
 ## 五之七、第六期：报表中心
 
@@ -326,6 +334,9 @@ Rust 侧 `AppState::resolve_actor` / `resolve_departments` 在每条业务命令
 .\scripts\secrets.ps1 set API_TOKEN
 ```
 写入后可从 `.env` 删除对应行。
+
+> `ADMIN_PASSWORD` 只是引导 / 应急回退：一旦在「系统设置 → 安全设置」里设置过密码，
+> 登录就以库内摘要为准（见 6.16），`.env` 的这项不再影响登录。
 
 ### 6.3 .env 查找顺序
 
@@ -371,7 +382,7 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 
 ### 6.9 NAS 可写模式警示
 
-`WMS_NAS_READONLY=0` 放开写盘时，仪表盘**常驻红色横幅**提示「会对素材盘执行创建、移动与删除操作」。
+默认写盘模式下，仪表盘**常驻红色横幅**提示「会对素材盘执行创建、移动与删除操作」；设置 `WMS_NAS_READONLY=1` 后恢复只读提示条。
 
 ### 6.10 数据库检查与修复（v2.1 起）
 
@@ -383,6 +394,7 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 | --- | --- |
 | 表结构 | 6 张必需表是否齐全 |
 | 迁移 | 审计表（001）、`edit_product_path` 列（004）是否到位 |
+| 管理员密码 | 设置表是否就绪、库内密码摘要是否已设置且格式可用（只报状态，绝不回显摘要） |
 | 索引 | `idx_logs_order_time` / `idx_logs_action_time` 是否存在 |
 | 数据一致性 | 用户 IP 重复、用户无角色、工单产线断链 |
 | 容量 | 各表行数 / 数据 / 索引 / 行均字节，超 500 万行给归档提醒 |
@@ -394,6 +406,7 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 | 缺审计表 | `CREATE TABLE IF NOT EXISTS` | 否 |
 | 缺 `edit_product_path` 列 | `ADD COLUMN ... DEFAULT NULL` | 否（已有行填 NULL） |
 | 缺日志索引 ×2 | `ADD INDEX` | 否 |
+| 缺设置表 | `CREATE TABLE IF NOT EXISTS app_system_settings` | 否 |
 
 **故意不提供自动修复**的项（自动改会篡改人事/业务数据，必须人工判断）：
 用户 IP 重复、用户无角色、工单产线断链、必需表整体缺失。
@@ -432,12 +445,12 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 
 ### 6.13 发布前检查清单
 
-1. `cargo test`（404 项）与 `cargo clippy --all-targets -- -D clippy::pedantic` 全绿
+1. `cargo test --all-targets`（465 项）与 `cargo clippy --all-targets -- -D clippy::pedantic` 全绿
 2. `npm run typecheck` / `npm run build` 通过
 3. `npm run perf:guard` 通过（需先起 `npm run dev`）
 4. 关键 UI 回归通过：`npm run test:ui`（自带离线 dev server，不连库、不碰素材盘；也可 `npm run verify --with-ui` 与其它门禁一起跑）
 5. `WMS_DB_IT=1 cargo test --test db_check_it` 真库检查通过
-6. `.env` 未进安装包（`scripts/build_release.ps1` 会自动拦截）
+6. `.env` 已随安装包释放到 exe 同目录（来源 `desktop/.env`，由 `bundle.resources` 打包）
 7. 目标库已执行 `migrations/001`（审计表），或进「数据库检查」页点「修复」
 
 当前版本 **v2.1.0**，安装包约 2.6 MiB。
@@ -447,6 +460,48 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 - **系统设置扩展（`SettingsCenter`）**：新增「通知配置」Tab（按产线配置钉钉 / 企业微信 Webhook、强制 HTTPS 官方域名、加签 Secret 脱敏保持与显式清空、一键发送测试通知）与「功能设置」Tab（3 项工作流审核开关、后期成品目录禁用关键字、外部系统 API Token 脱敏更新）。
 - **工单详情强化（`OrderDetailDrawer`）**：展示退回修改意见红卡（优先读取 `mcs_by_takuya_review_feedback`，退回/审批/重传自动同步写入与清理，并支持从退回日志兜底提取原因）、6 步美工/剪辑进度节点高亮、「期望完成」字段、「打开素材根目录」以及直达「办理此工单」按钮。
 - **工作台交互与编辑器**：表格全列点击排序（升序 / 降序 / 默认）、右侧工单统计行点击切换状态筛选、左侧实时操作记录提取工单号点击跳转详情、60s 自动静默刷新开关（默认关闭，持久化于 `localStorage`），以及新建/编辑工单弹窗支持「项目类型 → 项目内容」级联筛选。
+- **安全设置页**：新增「安全设置」Tab，可在线设置 / 清除管理员密码（见 6.16），数据库检查页同步补上「管理员密码」一组检查项。
+
+### 6.15 运行期切换数据库（v2.1 起）
+
+登录页底部除「库名@主机」外还标一枚「测试库 / 生产库」徽标（生产库为警示红），旁边是「切换数据库」。
+`DB_SWITCH` 仍是启动时的默认库，弹窗只改**本次运行**用哪个库：
+
+| 环节 | 行为 |
+| --- | --- |
+| 列可选库 | `db_targets` 返回 `DB_TARGETS` 两项（`cs1` 测试库在前、`mcs_by_takuya` 生产库在后），带 `prod` / `password_configured` / `active` |
+| 先探测再切 | `db_switch` 先连目标库、查 6 张必需表；**探测不过就保持原库不动**并返回原因（不会把应用切成一个用不了的库） |
+| 切换动作 | 探测通过才建正式连接池，整体替换 `AppState` 里的配置与池；老池子在最后一批查询结束后自行释放，进行中的请求不被打断 |
+| 生产库确认 | 目标 `prod=true` 且不是当前库时，前端要求先勾「我确认要操作生产库数据」才放开「切换」按钮 |
+| 会话作废 | 切换成功后清掉管理员令牌（旧库里的密码摘要不该继续生效），页面 600ms 后自动重载，用新库重新解析本机身份 |
+| 不写 `.env` | 切换只在运行期生效，重启回到 `.env`/`DB_SWITCH` 指定的库——「切错了重启就恢复」是可靠的兜底 |
+
+### 6.16 管理员密码存数据库（v2.1 起）
+
+改密码不再需要停机改 `.env`：「系统设置 → 安全设置」可在线设置 / 清除管理员密码。
+
+| 项 | 说明 |
+| --- | --- |
+| 存储 | `app_system_settings.admin_password_hash`，值是 `pbkdf2_sha256$<迭代次数>$<salt_hex>$<hash_hex>`（PBKDF2-HMAC-SHA256，210k 次），**不存明文** |
+| 校验顺序 | 库里有摘要就用库里的；没有才回退到 `.env` / 环境变量 / Windows 凭据管理器的 `ADMIN_PASSWORD` |
+| 两处都空 | 拒绝一切管理员登录（与改造前一致，不放松） |
+| 换算法 | 摘要自带算法与迭代次数，后续换算法可平滑迁移，不用改数据 |
+| 审计 | `settings_set_admin_password` / `settings_clear_admin_password` 只记动作，不记密码、不记摘要 |
+| 密码强度 | 至少 6 位，两次输入需一致；清除后若 `.env` 也没有密码，将无人能登录管理员 |
+
+数据库检查页（6.10）会顺带报「设置表是否存在 / 库内密码是否已设置 / 摘要格式是否可识别」，
+格式坏了会明确提示「管理员登录会一直失败，请重设密码」，而不是让人对着登录框猜。
+
+### 6.17 后端并发与查询收窄（v2.1 起）
+
+| 位置 | 改动 |
+| --- | --- |
+| `bootstrap` | 用户 / 角色 / 部门 / 最新版本 / 管理员密码摘要 5 个独立查询改成 `tokio::join!` 并发，把 4 个 RTT 压成 1 个 |
+| `work_order_detail` | 工单主行 + 时间线并发；审核反馈表查询失败只降级为空（老库没这张表也能打开详情） |
+| 进度日志查询 | 仍按 400 个工单 ID 分块，块间并发；只取 7 类进度相关动作 |
+| `get_user_by_ip` | 本机身份反查走 `TRIM(ip) = ?` 精确查询，不再把整张用户表拉回来线性扫 |
+| 详情主行 | `expected_at` 列直接按「有列」查询，只在 `Unknown column` 时降级重试，省掉每次的 `information_schema` 探测 |
+| 连接池 | `min_connections(2)` 保持温手，`max_connections(10)` 给上面的并发查询留余量 |
 
 ## 七、已知限制
 
@@ -478,7 +533,7 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 | `npm run verify:fast` | 跳过构建与测试，只跑静态检查（4 项） | 无 |
 | `npm run verify:full` | 再追加临时 MariaDB 集成测试与验收工单 | 首次联网下载 ~90 MB |
 | `npm run verify:ui` | 再追加关键 UI 回归（自带离线 dev server） | msedge |
-| `npm run test:ui` | 只跑 6 个 UI 脚本 | msedge |
+| `npm run test:ui` | 只跑 8 个 UI 脚本 | msedge |
 
-当前基线：Rust **404 passed / 0 failed**（11 个二进制）、clippy pedantic **0**、UI 回归 **6/6**。
+当前基线：Rust **465 passed / 0 failed**（11 个二进制）、clippy pedantic **0**、UI 回归 **8/8**。
 细节与踩坑记录见 [OPTIMIZATION.md](OPTIMIZATION.md)。

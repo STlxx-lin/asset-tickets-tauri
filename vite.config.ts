@@ -17,7 +17,9 @@ export default defineConfig({
   envPrefix: ["VITE_", "TAURI_ENV_"],
   clearScreen: false,
   server: {
-    port: 1420,
+    // 14200：避开 Windows winnat/Hyper-V 动态保留区间（本机 1420-1519 被划走，
+    // 绑定 1420 报 EACCES）。与 src-tauri/tauri.conf.json 的 build.devUrl 保持一致。
+    port: Number(process.env.VITE_PORT) || 14200,
     strictPort: true,
     host: host || false,
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,

@@ -33,16 +33,70 @@ pub const DEFAULT_ROLES: [&str; 9] = [
 
 pub const DB_HOST: &str = "192.168.0.54";
 pub const DB_PORT: u16 = 3306;
-/// 当前库名 / 账号：cs1（与 Python 版 `config.DB_SWITCH = 'db2'` 对齐）。
+/// 默认库名 / 账号：cs1（与 Python 版 `config.DB_SWITCH = 'db2'` 对齐）。
 /// 运行期由 `AppConfig::load` 按 `DB_SWITCH` 决定；这两个常量供测试与文档核对。
 #[allow(dead_code)]
 pub const DB_NAME: &str = "cs1";
 #[allow(dead_code)]
 pub const DB_USER: &str = "cs1";
 
-/// 当前启用的数据库：与 Python 版 `config.DB_SWITCH = 'db2'` 对齐（db2 = cs1）。
-/// 可用 `.env` 的 `DB_SWITCH` 覆盖（'db1' = `mcs_by_takuya`，'db2' = cs1）。
+/// 默认启用的数据库：与 Python 版 `config.DB_SWITCH = 'db2'` 对齐（db2 = cs1 = 测试库）。
+/// 可用 `.env` 的 `DB_SWITCH` 覆盖（'db1' = `mcs_by_takuya` 生产库，'db2' = cs1 测试库）。
+/// 默认落在测试库，是为了让「装上就点」不会直接写生产数据。
 pub const DB_SWITCH: &str = "db2";
+
+/// 一个可切换的数据库目标：库名、账号、密码所在的环境变量键名。
+///
+/// `switch` 是持久化用的稳定标识（写进 `.env` 的 `DB_SWITCH`），`label` 是给人看的名字。
+/// 目前只有两个目标，但用结构体而不是 if/else，新增库时不用改判定逻辑。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DbTarget {
+    pub switch: &'static str,
+    pub name: &'static str,
+    pub user: &'static str,
+    pub pw_key: &'static str,
+    pub label: &'static str,
+    /// 是否生产库。前端据此在选择生产库时给出显式警告，
+    /// 后端也可以据此决定写操作是否需要二次确认——不让「误切生产」全凭人眼看标签。
+    pub prod: bool,
+}
+
+/// 全部可切换的数据库。顺序即前端下拉的展示顺序：
+/// 第一项 = 测试库（`cs1`），第二项 = 生产库（`mcs_by_takuya`）。
+///
+/// 两个库结构相同，但用途不同：测试库随便折腾、生产库是真数据。
+/// 标签即用户看到的唯一提示，所以这里刻意把「测试 / 生产」写进 label，
+/// 不写成「当前生产线 / 旧库」那种会看错的措辞（有测试锁住这一点）。
+pub const DB_TARGETS: [DbTarget; 2] = [
+    DbTarget {
+        switch: "db2",
+        name: "cs1",
+        user: "cs1",
+        pw_key: "DB2_PASSWORD",
+        label: "cs1（测试库）",
+        prod: false,
+    },
+    DbTarget {
+        switch: "db1",
+        name: "mcs_by_takuya",
+        user: "mcs_by_takuya",
+        pw_key: "DB1_PASSWORD",
+        label: "mcs_by_takuya（生产库）",
+        prod: true,
+    },
+];
+
+impl DbTarget {
+    /// 按 switch 标识查找；未知标识返回 None（调用方决定回退到默认库）。
+    pub fn find(switch: &str) -> Option<Self> {
+        DB_TARGETS.iter().copied().find(|t| t.switch == switch)
+    }
+
+    /// 默认库（`DB_SWITCH` 常量指向的那个）。
+    pub fn default_target() -> Self {
+        Self::find(DB_SWITCH).unwrap_or(DB_TARGETS[0])
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -60,12 +114,20 @@ pub struct AppConfig {
     pub db_port: u16,
     pub db_name: String,
     pub db_user: String,
+    /// 当前库的 switch 标识（`db1` / `db2`），用于持久化与状态回参。
+    pub db_switch: String,
     /// 实际命中的 `.env` 路径（仅用于诊断，不打印任何值）。
     pub env_source: Option<PathBuf>,
 }
 
 impl AppConfig {
     pub fn load() -> Self {
+        Self::load_with_target(None)
+    }
+
+    /// 载入配置；`override_switch` 为 Some 时用它代替 `DB_SWITCH` 环境变量/默认值。
+    /// 切换数据库时由 `commands::database` 传入目标 switch 重建配置，其余键照常读取。
+    pub fn load_with_target(override_switch: Option<&str>) -> Self {
         let (env_values, env_source) = locate_env();
         // 取值顺序：环境变量 > Windows 凭据管理器（DPAPI）> .env 文件。
         // 运维可用 `wms secrets set ADMIN_PASSWORD xxx`（见 scripts/secrets.ps1）把密钥
@@ -78,19 +140,19 @@ impl AppConfig {
                 .or_else(|| env_values.get(key).cloned())
                 .unwrap_or_default()
         };
-        // 数据库选库：DB_SWITCH 环境变量 > 编译期默认（db2 = cs1）
-        let switch = std::env::var("DB_SWITCH")
-            .ok()
-            .filter(|v| v == "db1" || v == "db2")
+        // 数据库选库：显式指定 > DB_SWITCH 环境变量 > 编译期默认（db2 = cs1）
+        let switch = override_switch
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("DB_SWITCH")
+                    .ok()
+                    .filter(|v| DbTarget::find(v).is_some())
+            })
             .unwrap_or_else(|| DB_SWITCH.to_string());
-        let (db_name, db_user, db_pw_key) = if switch == "db1" {
-            ("mcs_by_takuya", "mcs_by_takuya", "DB1_PASSWORD")
-        } else {
-            ("cs1", "cs1", "DB2_PASSWORD")
-        };
+        let target = DbTarget::find(&switch).unwrap_or_else(DbTarget::default_target);
         Self {
-            db_pw: get(db_pw_key),
-            db_pw_key: db_pw_key.to_string(),
+            db_pw: get(target.pw_key),
+            db_pw_key: target.pw_key.to_string(),
             pw: get("ADMIN_PASSWORD"),
             api_token: get("API_TOKEN"),
             // 仅允许通过 DB_HOST/DB_PORT 覆盖（联调测试库用），默认仍是内网地址。
@@ -102,10 +164,28 @@ impl AppConfig {
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(DB_PORT),
-            db_name: db_name.to_string(),
-            db_user: db_user.to_string(),
+            db_name: target.name.to_string(),
+            db_user: target.user.to_string(),
+            db_switch: target.switch.to_string(),
             env_source,
         }
+    }
+
+    /// 换到另一个库：保留主机/端口/管理员密码/Token，只替换库名、账号、密码与 switch。
+    pub fn switched_to(&self, switch: &str) -> Option<Self> {
+        let target = DbTarget::find(switch)?;
+        let mut next = self.clone();
+        next.db_pw = read_secret(target.pw_key);
+        next.db_pw_key = target.pw_key.to_string();
+        next.db_name = target.name.to_string();
+        next.db_user = target.user.to_string();
+        next.db_switch = target.switch.to_string();
+        Some(next)
+    }
+
+    /// 当前连的是不是生产库。启动页标签与切换提示都用它，避免各处自己比字符串。
+    pub fn is_prod_db(&self) -> bool {
+        DbTarget::find(&self.db_switch).is_some_and(|t| t.prod)
     }
 
     /// 生成 sqlx 连接串。密码里的特殊字符需要百分号编码。
@@ -142,6 +222,19 @@ fn percent_encode(raw: &str) -> String {
 fn credential_get(key: &str) -> Option<String> {
     let entry = keyring::Entry::new(&format!("wms/{key}"), "wms").ok()?;
     entry.get_password().ok().filter(|v| !v.is_empty())
+}
+
+/// 读一个密钥：环境变量 > 凭据管理器 > `.env`。
+///
+/// 与 `AppConfig::load_with_target` 内的 `get` 同序，抽出来是为了让 `switched_to`
+/// 在同一进程内切库时也能拿到最新值（不依赖启动时的那份 `.env` 快照）。
+fn read_secret(key: &str) -> String {
+    std::env::var(key)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| credential_get(key))
+        .or_else(|| locate_env().0.get(key).cloned())
+        .unwrap_or_default()
 }
 
 fn candidate_paths() -> Vec<PathBuf> {
@@ -246,6 +339,29 @@ mod tests {
         assert_eq!(DB_SWITCH, "db2");
         assert_eq!(DB_NAME, "cs1");
         assert_eq!(DB_USER, "cs1");
+    }
+
+    /// 下拉框第一项必须是测试库、第二项是生产库，且标签里写清「测试 / 生产」。
+    /// 两个库结构相同、只差数据，标签看错的代价是直接改生产数据，所以用测试钉住。
+    #[test]
+    fn targets_are_ordered_test_then_prod() {
+        let test = DB_TARGETS[0];
+        let prod = DB_TARGETS[1];
+        assert_eq!(test.name, "cs1");
+        assert_eq!(test.switch, DB_SWITCH);
+        assert!(!test.prod, "cs1 是测试库，不能标成生产");
+        assert!(test.label.contains("测试"), "测试库标签要写明用途：{}", test.label);
+
+        assert_eq!(prod.name, "mcs_by_takuya");
+        assert!(prod.prod, "mcs_by_takuya 是生产库");
+        assert!(prod.label.contains("生产"), "生产库标签要写明用途：{}", prod.label);
+    }
+
+    /// 生产库的密码键不能和测试库串（切库时只换这一个键）。
+    #[test]
+    fn each_target_reads_its_own_password_key() {
+        let keys: Vec<&str> = DB_TARGETS.iter().map(|t| t.pw_key).collect();
+        assert_eq!(keys, vec!["DB2_PASSWORD", "DB1_PASSWORD"]);
     }
 
     #[test]

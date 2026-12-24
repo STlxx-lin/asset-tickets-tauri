@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::commands::AppState;
+use crate::commands::maintenance::AdminTokenArgs;
 use crate::db::{self, UserFilter, UserRecord};
 use crate::notify;
 use crate::orders;
@@ -41,6 +42,7 @@ pub async fn settings_snapshot(
 ) -> Result<SettingsSnapshot, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     Ok(SettingsSnapshot {
         roles: db::get_roles(pool).await?,
         departments: db::get_departments(pool).await?,
@@ -97,6 +99,7 @@ pub async fn settings_save_notification(
     validate_notification_args(line_name, kind, dingtalk_webhook, wechat_work_webhook)?;
 
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let saved = db::upsert_notification_setting(
         pool,
         line_name,
@@ -135,6 +138,7 @@ pub async fn settings_test_notification(
     validate_notification_args(line_name, kind, dingtalk_webhook, wechat_work_webhook)?;
 
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let secret = if args.clear_dingtalk_secret {
         String::new()
     } else if let Some(input) = args
@@ -179,6 +183,7 @@ pub async fn settings_save_features(
 ) -> Result<db::FeatureSettingsView, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let saved = db::save_feature_settings(
         pool,
         args.video_review_enabled,
@@ -222,6 +227,7 @@ pub async fn settings_save_api_token(
         return Err(String::from("API Token 不能为空"));
     }
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let saved = db::save_api_token(pool, token).await?;
     let hint = saved.api_token_hint.as_deref().unwrap_or("****");
     db::audit(
@@ -232,6 +238,121 @@ pub async fn settings_save_api_token(
     )
     .await;
     Ok(saved)
+}
+
+/// 管理员密码在数据库里的状态（设置页展示用；绝不返回密码或摘要本身）。
+#[derive(Debug, Serialize)]
+pub struct AdminPasswordView {
+    /// 库里是否已存摘要
+    pub stored_in_db: bool,
+    /// `.env` / 环境变量 / 凭据管理器里是否还有 `ADMIN_PASSWORD`
+    pub env_configured: bool,
+    /// 两处任一有值 → 可登录
+    pub configured: bool,
+    /// 当前实际生效的来源：`database` / `env` / `none`
+    pub source: String,
+}
+
+fn admin_password_view(stored_in_db: bool, env_configured: bool) -> AdminPasswordView {
+    let source = if stored_in_db {
+        "database"
+    } else if env_configured {
+        "env"
+    } else {
+        "none"
+    };
+    AdminPasswordView {
+        stored_in_db,
+        env_configured,
+        configured: stored_in_db || env_configured,
+        source: source.to_string(),
+    }
+}
+
+/// 查询管理员密码状态（仅管理员）。
+#[tauri::command]
+pub async fn settings_admin_password_status(
+    state: State<'_, Arc<AppState>>,
+    args: AdminTokenArgs,
+) -> Result<AdminPasswordView, String> {
+    state.require_admin(args.admin_token)?;
+    let pool = state.require_pool()?;
+    let pool = pool.as_ref();
+    let stored = db::load_admin_password_hash(pool).await.is_some();
+    Ok(admin_password_view(stored, !state.config().pw.trim().is_empty()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetAdminPasswordArgs {
+    #[serde(rename = "adminToken")]
+    pub admin_token: Option<u64>,
+    /// 新密码明文（只在本次调用内存在，落库前即转摘要）
+    pub new_password: String,
+    /// 二次确认，必须与新密码一致
+    #[serde(default)]
+    pub confirm_password: String,
+}
+
+/// 最小可用密码长度。库内密码由管理员自定，这里只挡住空密码与单字符。
+const MIN_ADMIN_PASSWORD_LEN: usize = 6;
+
+fn validate_new_password(new_password: &str, confirm_password: &str) -> Result<(), String> {
+    let password = new_password.trim();
+    if password.is_empty() {
+        return Err(String::from("新密码不能为空"));
+    }
+    if password.chars().count() < MIN_ADMIN_PASSWORD_LEN {
+        return Err(format!("新密码至少 {MIN_ADMIN_PASSWORD_LEN} 位"));
+    }
+    // confirm 为空视为前端未提供二次确认（兼容只有单输入框的调用）
+    if !confirm_password.is_empty() && confirm_password != new_password {
+        return Err(String::from("两次输入的密码不一致"));
+    }
+    Ok(())
+}
+
+/// 设置管理员密码：摘要写进 `app_system_settings`，之后登录按库里的摘要校验。
+#[tauri::command]
+pub async fn settings_set_admin_password(
+    state: State<'_, Arc<AppState>>,
+    args: SetAdminPasswordArgs,
+) -> Result<AdminPasswordView, String> {
+    state.require_admin(args.admin_token)?;
+    validate_new_password(&args.new_password, &args.confirm_password)?;
+    let pool = state.require_pool()?;
+    let pool = pool.as_ref();
+    let hash = db::hash_password(args.new_password.trim());
+    db::save_admin_password_hash(pool, &hash).await?;
+    // 审计只记动作，不记密码、不记摘要
+    db::audit(
+        pool,
+        "settings_set_admin_password",
+        "设置管理员密码（存数据库）",
+        "",
+    )
+    .await;
+    Ok(admin_password_view(true, !state.config().pw.trim().is_empty()))
+}
+
+/// 清除数据库里的管理员密码，回退到 `.env` 的 `ADMIN_PASSWORD`。
+/// 若 `.env` 也没有密码，则之后无人能登录管理员——调用方需自行确认。
+#[tauri::command]
+pub async fn settings_clear_admin_password(
+    state: State<'_, Arc<AppState>>,
+    args: AdminTokenArgs,
+) -> Result<AdminPasswordView, String> {
+    state.require_admin(args.admin_token)?;
+    let pool = state.require_pool()?;
+    let pool = pool.as_ref();
+    db::clear_admin_password_hash(pool).await?;
+    db::audit(
+        pool,
+        "settings_clear_admin_password",
+        "清除数据库管理员密码（回退到 .env）",
+        "",
+    )
+    .await;
+    Ok(admin_password_view(false, !state.config().pw.trim().is_empty()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -264,6 +385,7 @@ pub async fn settings_add_named(
         return Err(String::from("名称不能为空"));
     }
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     db::add_named(pool, table, &name.to_string()).await?;
     db::audit(pool, "settings_add_named", &format!("{} 新增 {}", args.kind, name), "").await;
     Ok(())
@@ -278,6 +400,7 @@ pub async fn settings_remove_named(
     state.require_admin(args.admin_token)?;
     let table = named_table(&args.kind)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let removed = db::remove_named(pool, table, &args.name).await?;
     if removed {
         db::audit(pool, "settings_remove_named", &format!("{} 删除 {}", args.kind, args.name), "").await;
@@ -311,6 +434,7 @@ pub async fn settings_save_user(
         return Err(String::from("内网 IP 与姓名均为必填"));
     }
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let saved = db::save_user(
         pool,
         args.id,
@@ -346,6 +470,7 @@ pub async fn settings_delete_user(
 ) -> Result<bool, String> {
     state.require_admin(args.admin_token)?;
     let pool = state.require_pool()?;
+    let pool = pool.as_ref();
     let deleted = db::delete_user(pool, args.id).await?;
     if deleted {
         db::audit(pool, "settings_delete_user", &format!("删除用户 id={}", args.id), "").await;

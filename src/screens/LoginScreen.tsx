@@ -1,10 +1,11 @@
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { RiErrorWarningLine, RiFlashlightLine, RiInformationLine } from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
+import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/modal/modal";
 import { Input } from "@/components/base/input/input";
 import { Radio, RadioGroup } from "@/components/base/radio/radio";
-import { adminLogin } from "../lib/api";
+import { adminLogin, dbSwitch, dbTargets } from "../lib/api";
 import { cx } from "@/utils/cx";
 import {
   ADMIN_ROLE,
@@ -12,8 +13,190 @@ import {
   expandRole,
   displayRoles,
   type BootstrapResponse,
+  type DbTargetView,
   type Session,
 } from "../lib/types";
+
+/**
+ * 切换数据库弹窗：列出可选的库，选中后调用 `db_switch`。
+ *
+ * 切换只在运行期生效（不写 `.env`），重启回到配置指定的库 —— 这样「切错了重启就恢复」
+ * 是可靠兜底。探测失败时后端不会真切，这里把原因原样展示。
+ */
+function DbSwitchDialog({
+  onClose,
+  onSwitched,
+}: {
+  onClose: () => void;
+  onSwitched: (message: string) => void;
+}) {
+  const [targets, setTargets] = useState<DbTargetView[]>([]);
+  const [selected, setSelected] = useState<string>("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** 切到生产库前的显式确认；换选其它库时复位。 */
+  const [prodConfirmed, setProdConfirmed] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    dbTargets()
+      .then((list) => {
+        if (!alive) return;
+        setTargets(list);
+        setSelected(list.find((t) => t.active)?.switch ?? list[0]?.switch ?? "");
+      })
+      .catch((err: unknown) => {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const handleSwitch = useCallback(async () => {
+    if (!selected) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const outcome = await dbSwitch(selected);
+      if (outcome.ok) {
+        onSwitched(outcome.message);
+        onClose();
+      } else {
+        setError(outcome.message);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }, [selected, onClose, onSwitched]);
+
+  const selectedTarget = targets.find((t) => t.switch === selected);
+  const isSame = selectedTarget?.active ?? false;
+  // 选中的是生产库且还没确认 → 切换按钮禁用，必须先勾一下。
+  // 两个库结构相同、只差数据，靠标签提醒不够，加一道显式确认。
+  const needsProdConfirm = Boolean(selectedTarget?.prod) && !isSame && !prodConfirmed;
+
+  return (
+    <Modal isOpen onOpenChange={(open) => !open && onClose()} size="sm">
+      {({ close }) => (
+        <>
+          <ModalHeader
+            title="切换数据库"
+            description="切换只在本次运行生效，重启后回到 .env 指定的库"
+            closeLabel="关闭"
+          />
+          <ModalBody>
+            {loading ? (
+              <div className="py-6 text-center text-caption-2-regular text-text-secondary tracking-normal leading-normal">
+                读取可用库...
+              </div>
+            ) : targets.length === 0 ? (
+              <div className="py-6 text-center text-caption-2-regular text-text-secondary tracking-normal leading-normal">
+                没有可切换的库
+              </div>
+            ) : (
+              <RadioGroup
+                aria-label="选择目标数据库"
+                value={selected}
+                onChange={(next) => {
+                  setSelected(next);
+                  setProdConfirmed(false);
+                  setError(null);
+                }}
+                className="gap-2"
+              >
+                {targets.map((target) => (
+                  <Radio
+                    key={target.switch}
+                    value={target.switch}
+                    size="sm"
+                    className="min-w-0 text-body-2-regular text-text-primary tracking-normal leading-normal"
+                  >
+                    <span className="flex flex-col gap-0.5">
+                      <span>{target.label}</span>
+                      <span className="font-mono text-caption-2-regular text-text-secondary tracking-normal leading-normal">
+                        {target.name}
+                        {" · 账号 "}
+                        {target.user}
+                        {target.active ? " · 当前生效" : ""}
+                      </span>
+                    </span>
+                  </Radio>
+                ))}
+              </RadioGroup>
+            )}
+
+            {selectedTarget && !selectedTarget.password_configured ? (
+              <div className="mt-3 flex items-start gap-1.5 rounded-lg border border-status-amber-text/40 bg-status-amber-background px-3 py-2 text-xs text-status-amber-text">
+                <RiErrorWarningLine className="mt-px size-3.5 shrink-0" aria-hidden />
+                <span>
+                  目标库没有配置密码（检查 .env 中的 DB1_PASSWORD / DB2_PASSWORD），切换会失败。
+                </span>
+              </div>
+            ) : null}
+
+            {selectedTarget?.prod && !isSame ? (
+              <div className="mt-3 flex flex-col gap-2 rounded-lg border border-status-rose-text/40 bg-status-rose-background px-3 py-2.5 text-xs text-text-error-primary">
+                <span className="flex items-start gap-1.5">
+                  <RiErrorWarningLine className="mt-px size-3.5 shrink-0" aria-hidden />
+                  <span>
+                    正在切到生产库 <bdi className="font-mono">{selectedTarget.name}</bdi>
+                    ，里面的数据都是真实的。切过去后的增删改会直接落在生产上。
+                  </span>
+                </span>
+                <Checkbox size="sm" isSelected={prodConfirmed} onChange={setProdConfirmed}>
+                  我确认要操作生产库数据
+                </Checkbox>
+              </div>
+            ) : null}
+
+            {error ? (
+              <div className="mt-3 flex items-start gap-1.5 text-xs text-text-error-primary">
+                <RiErrorWarningLine className="mt-px size-3.5 shrink-0" aria-hidden />
+                <span>{error}</span>
+              </div>
+            ) : null}
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              variant="secondary"
+              size="small"
+              type="button"
+              onClick={() => {
+                close();
+                onClose();
+              }}
+            >
+              取消
+            </Button>
+            <Button
+              variant="primary"
+              size="small"
+              type="button"
+              disabled={busy || loading || !selected || isSame || needsProdConfirm}
+              onClick={handleSwitch}
+            >
+              {busy
+                ? "切换中..."
+                : isSame
+                  ? "当前已是该库"
+                  : needsProdConfirm
+                    ? "请先勾选确认"
+                    : "切换"}
+            </Button>
+          </ModalFooter>
+        </>
+      )}
+    </Modal>
+  );
+}
 
 /**
  * 角色选择页：对应 PySide6 的 CharacterSelection（character_selection.py）。
@@ -45,6 +228,8 @@ export function LoginScreen({
   const [adminOpen, setAdminOpen] = useState(false);
   const [adminPw, setAdminPw] = useState("");
   const [adminError, setAdminError] = useState<string | null>(null);
+  const [dbOpen, setDbOpen] = useState(false);
+  const [dbNotice, setDbNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const enterUser = () => {
@@ -272,9 +457,31 @@ export function LoginScreen({
               <span
                 className={cx("size-1.5 rounded-full ", data.db_connected ? "bg-status-lime-text" : "bg-text-error-primary")}
               />
-              {data.db_name || "未知库"}@{data.db_host || "未知主机"}
+              <bdi>{data.db_name || "未知库"}@{data.db_host || "未知主机"}</bdi>
+              {typeof data.db_prod === "boolean" ? (
+                <span
+                  className={cx(
+                    "rounded px-1.5 py-0.5 text-caption-2-medium tracking-normal",
+                    data.db_prod
+                      ? "bg-status-rose-background text-text-error-primary"
+                      : "bg-background-tertiary-default text-text-secondary",
+                  )}
+                  title={data.db_prod ? "当前连的是生产库，改动会落到真实数据" : "当前连的是测试库"}
+                >
+                  {data.db_prod ? "生产库" : "测试库"}
+                </span>
+              ) : null}
             </span>
-            <span className="text-text-tertiary">{data.app_version}</span>
+            <span className="flex items-center gap-3">
+              <button
+                type="button"
+                className="cursor-pointer text-text-secondary underline-offset-2 transition hover:text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                onClick={() => setDbOpen(true)}
+              >
+                切换数据库
+              </button>
+              <span className="text-text-tertiary">{data.app_version}</span>
+            </span>
           </div>
         </section>
       </div>
@@ -336,6 +543,24 @@ export function LoginScreen({
             </form>
           )}
         </Modal>
+      )}
+
+      {dbNotice ? (
+        <div className="mt-3 flex items-start gap-1.5 text-center text-caption-2-regular text-status-lime-text tracking-normal leading-normal">
+          <span className="w-full">{dbNotice}，正在重新加载…</span>
+        </div>
+      ) : null}
+
+      {dbOpen && (
+        <DbSwitchDialog
+          onClose={() => setDbOpen(false)}
+          onSwitched={(message) => {
+            setDbNotice(message);
+            // 换库后本机 IP 在目标库里可能是另一个人，甚至没登记：
+            // 重载窗口让 bootstrap 用新库重新解析身份，比在前端猜更可靠。
+            window.setTimeout(() => window.location.reload(), 600);
+          }}
+        />
       )}
     </div>
   );

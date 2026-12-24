@@ -82,6 +82,8 @@ export function ProcessDialog({
   const [productDir, setProductDir] = useState("");
   // 运营/销售领取素材时的本地存放目录（与原版"选择存放路径"一致）
   const [storeDir, setStoreDir] = useState("");
+  // 摄影上传素材的本地来源目录：给出时先复制进该摄影师的上传目录
+  const [uploadSourceDir, setUploadSourceDir] = useState("");
   const [reason, setReason] = useState("");
 
   const load = useCallback(async () => {
@@ -121,6 +123,11 @@ export function ProcessDialog({
 
   const run = async (action: AvailableAction, extra?: Record<string, Text>) => {
     if (!action.enabled || busy) return;
+    // 上传素材要落到某位摄影师的上传目录：后端只认摄影师名单，先在前端拦一次给明确提示
+    if (action.key === "photo_upload" && !photographer) {
+      toast.error("请先选择摄影师", { description: "上传素材需要先确定素材放到哪位摄影师的上传目录" });
+      return;
+    }
     const isReject = /reject/.test(action.key);
     const finalReason = (extra?.reason ?? reason).trim();
     // 退回必须写明原因：先在前端拦住，不把错误留到后端往返之后
@@ -144,6 +151,7 @@ export function ProcessDialog({
         keywords: action.key === "ops_add_product" ? keywords : undefined,
         url: action.key === "ops_add_product" ? url : undefined,
         productDir: extra?.productDir ?? (/claim$/.test(action.key) ? storeDir : productDir),
+        sourceDir: action.key === "photo_upload" ? uploadSourceDir.trim() || undefined : undefined,
         reason: finalReason,
       });
       toast.success(`${action.label} 完成`, { description: describeOutcome(outcome) });
@@ -421,6 +429,46 @@ export function ProcessDialog({
                   className={cx("size-1.5 rounded-full ", photo.video_review_enabled ? "bg-status-lime-text" : "bg-foreground-icon-secondary")}
                 />
                 视频审核：{photo.video_review_enabled ? "已开启" : "已关闭"}
+              </div>
+            </Section>
+          ) : null}
+
+          {action("photo_upload") ? (
+            <Section title="上传素材来源（本地）">
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <Input
+                    label="要上传的文件夹"
+                    value={uploadSourceDir}
+                    onChange={setUploadSourceDir}
+                    placeholder="选择本机目录：执行「上传素材」时会把里面的文件复制到该摄影师的上传目录"
+                  />
+                </div>
+                <Button
+                  size="small"
+                  variant="secondary"
+                  leadingIcon={RiFolderLine}
+                  onClick={async (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    try {
+                      const { open } = await import("@tauri-apps/plugin-dialog");
+                      const picked = await open({ directory: true, multiple: false, title: "选择要上传的素材目录" });
+                      if (typeof picked === "string" && picked) setUploadSourceDir(picked);
+                    } catch (err) {
+                      toast.error("选择文件夹失败", {
+                        description: err instanceof Error ? err.message : String(err),
+                      });
+                    }
+                  }}
+                >
+                  选择…
+                </Button>
+              </div>
+              <div className="mt-1.5 text-caption-2-regular text-text-tertiary tracking-normal leading-normal">
+                {uploadSourceDir.trim()
+                  ? "执行「上传素材」时先复制该目录再推进状态；复制失败则整条中止，状态与日志都不写。"
+                  : "不选则沿用旧流程：素材已手动放进 NAS 上传目录后，直接执行「上传素材」。"}
               </div>
             </Section>
           ) : null}

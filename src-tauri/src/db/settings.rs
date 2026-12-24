@@ -259,7 +259,8 @@ pub struct FeatureSettingsView {
     pub api_token_hint: Option<Str>,
 }
 
-async fn ensure_system_settings_table(pool: &MySqlPool) -> Result<(), Str> {
+/// 确保系统设置表存在。`pub(crate)` 供 `admin_auth` 复用同一张表。
+pub(crate) async fn ensure_system_settings_table(pool: &MySqlPool) -> Result<(), Str> {
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS app_system_settings ( \
             setting_key VARCHAR(100) PRIMARY KEY, \

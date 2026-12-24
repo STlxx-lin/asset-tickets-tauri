@@ -15,7 +15,8 @@
       "!dist",
       "!.mimosa",
       "!devlogs",
-      "!src-tauri/gen"
+      "!src-tauri/gen",
+      "!.zcode"
     ],
     "ignoreUnknown": true
   },

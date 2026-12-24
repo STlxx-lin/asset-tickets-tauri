@@ -372,7 +372,7 @@ mod tests {
         assert!(actions.iter().all(|each| !each.enabled));
         let open = serde_json::json!({ "gate_ok": true });
         assert!(available_actions(ROLE_VIDEO_POST, &open).iter().all(|each| each.enabled));
-        assert_eq!(available_actions(ROLE_ART_POST, &open).len(), 3);
+        assert_eq!(available_actions(ROLE_ART_POST, &open).len(), 4);
     }
 
     #[test]
@@ -394,7 +394,8 @@ mod tests {
             "video_post_reject",
             "art_post_approve_ops",
             "art_post_approve_sales",
-            "art_post_reject",
+            "art_post_reject_ops",
+            "art_post_reject_sales",
         ] {
             assert!(
                 role_matches(ROLE_POST_MERGED, action),
@@ -409,7 +410,7 @@ mod tests {
     }
 
     #[test]
-    fn merged_role_offers_all_five_actions() {
+    fn merged_role_offers_all_six_actions() {
         let ctx = serde_json::json!({ "status": "后期已完成", "gate_ok": true });
         let actions = available_actions(ROLE_POST_MERGED, &ctx);
         let keys: Vec<&str> = actions.iter().map(|a| a.key.as_str()).collect();
@@ -420,7 +421,8 @@ mod tests {
                 "video_post_reject",
                 "art_post_approve_ops",
                 "art_post_approve_sales",
-                "art_post_reject",
+                "art_post_reject_ops",
+                "art_post_reject_sales",
             ]
         );
     }

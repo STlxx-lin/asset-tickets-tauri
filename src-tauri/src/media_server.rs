@@ -356,7 +356,7 @@ async fn handle_connection(
         return write_simple_response(&mut stream, "404 Not Found", &[]).await;
     };
 
-    let mut file = match tokio::fs::File::open(&entry.path).await {
+    let mut file = match crate::nas_file::open_async(&entry.path).await {
         Ok(f) => f,
         Err(err) => {
             log::warn!("媒体预览打开文件失败 {}: {err}", entry.path.display());

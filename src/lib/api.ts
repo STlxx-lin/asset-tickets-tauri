@@ -3,7 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AdminLoginResult,
+  AdminPasswordStatus,
   BootstrapResponse,
+  DbSwitchOutcome,
+  DbTargetView,
   DbCheckReport,
   DbFixOutcome,
   FeatureSettingsView,
@@ -184,6 +187,41 @@ export function settingsSaveApiToken(
   });
 }
 
+/** 查询管理员密码状态（库里是否已设置、.env 是否还有回退）。 */
+export function settingsAdminPasswordStatus(adminToken: number): Promise<AdminPasswordStatus> {
+  return call<AdminPasswordStatus>("settings_admin_password_status", {
+    args: { adminToken },
+  });
+}
+
+/** 设置管理员密码：摘要写进数据库，之后登录按库里的摘要校验。 */
+export function settingsSetAdminPassword(
+  adminToken: number,
+  newPassword: Text,
+  confirmPassword: Text,
+): Promise<AdminPasswordStatus> {
+  return call<AdminPasswordStatus>("settings_set_admin_password", {
+    args: { adminToken, new_password: newPassword, confirm_password: confirmPassword },
+  });
+}
+
+/** 清除数据库里的管理员密码，回退到 .env 的 ADMIN_PASSWORD。 */
+export function settingsClearAdminPassword(adminToken: number): Promise<AdminPasswordStatus> {
+  return call<AdminPasswordStatus>("settings_clear_admin_password", {
+    args: { adminToken },
+  });
+}
+
+/** 可切换的数据库列表（含当前生效标记；不需要管理员权限）。 */
+export function dbTargets(): Promise<DbTargetView[]> {
+  return call<DbTargetView[]>("db_targets");
+}
+
+/** 切换数据库。探测失败时不会真正切换，返回 ok=false 与原因。 */
+export function dbSwitch(target: string): Promise<DbSwitchOutcome> {
+  return call<DbSwitchOutcome>("db_switch", { args: { target } });
+}
+
 /** 打开工单所属产线的「01原始素材」根目录（由 Rust 侧调用系统文件管理器）。 */
 export function openOrderRawRoot(department: Text): Promise<Text> {
   return call<Text>("open_order_raw_root", { department });
@@ -205,6 +243,8 @@ export interface ProcessRequest {
   keywords?: Text;
   url?: Text;
   productDir?: Text;
+  /** 上传素材的本地来源目录：给出时先把该目录复制进摄影师上传目录；不给则沿用"素材已在 NAS 上传目录"的旧流程。 */
+  sourceDir?: Text;
   photographer?: Text;
   reason?: Text;
 }
@@ -473,6 +513,22 @@ export interface PreviewMedia {
   mime: Text;
   name: Text;
   size: number;
+  /** 若视频编码需转码（如 XAVC 10-bit），返回任务 key */
+  transcodeKey?: Text | null;
+  /** running / ready / null */
+  transcodeState?: Text | null;
+  /** 素材盘完整路径 */
+  fullPath?: Text;
+}
+
+export interface TranscodeStatus {
+  state: Text;
+  url?: Text;
+  name?: Text;
+  mime?: Text;
+  size?: number;
+  error?: Text;
+  elapsed?: number;
 }
 
 /**
@@ -484,10 +540,100 @@ export function previewMediaFile(
   stage: PreviewStage,
   relPath: Text,
   photographer?: Text,
+  forceTranscode = false,
 ): Promise<PreviewMedia> {
   return call<PreviewMedia>("preview_media_file", {
-    args: { orderId, stage, relPath, photographer },
+    args: { orderId, stage, relPath, photographer, forceTranscode },
   });
+}
+
+/** 查询视频转码状态（完成后返回本地 MP4 播放 URL）。 */
+export function videoTranscodeStatus(key: Text, name: Text): Promise<TranscodeStatus> {
+  return call<TranscodeStatus>("video_transcode_status", { key, name });
+}
+
+/** 用系统默认播放器/看图工具打开该素材文件。 */
+export function openMediaWithSystem(
+  orderId: Text,
+  stage: PreviewStage,
+  relPath: Text,
+  photographer?: Text,
+): Promise<Text> {
+  return call<Text>("open_media_with_system", {
+    args: { orderId, stage, relPath, photographer, forceTranscode: false },
+  });
+}
+
+/** 已完成模块分类：art = 美工完成，edit = 剪辑完成。 */
+export type CompletedKind = "art" | "edit";
+
+export interface CompletedCard {
+  id: Text;
+  department: Text;
+  model: Text;
+  name: Text;
+  status: Text;
+  creator: Text;
+  requester: Text;
+  updated_at: Text;
+  art_progress: Text;
+  edit_progress: Text;
+  cover_url: string | null;
+  cover_name: string | null;
+  image_count: number;
+  video_count: number;
+  has_files: boolean;
+}
+
+export interface CompletedGalleryResponse {
+  kind: CompletedKind;
+  cards: CompletedCard[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface CompletedItem {
+  name: Text;
+  rel_path: Text;
+  mime: Text;
+  size: number;
+  kind: "image" | "video" | "other";
+  full_path: Text;
+}
+
+/** 查询美工完成 / 剪辑完成工单卡片列表（部门权限由后端推导）。 */
+export function completedGallery(params: {
+  kind: CompletedKind;
+  search?: Text;
+  department?: Text;
+  page?: number;
+  pageSize?: number;
+  adminToken?: number;
+}): Promise<CompletedGalleryResponse> {
+  return call<CompletedGalleryResponse>("completed_gallery", { args: params });
+}
+
+/** 获取某已完成工单的全部成品文件列表（大图弹窗切换用）。 */
+export function completedGalleryItems(
+  kind: CompletedKind,
+  orderId: Text,
+  adminToken?: number,
+): Promise<{ items: CompletedItem[] }> {
+  return call<{ items: CompletedItem[] }>("completed_gallery_items", {
+    args: { kind, orderId, adminToken: adminToken ?? null },
+  });
+}
+
+/** 获取某已完成工单下指定成品文件的预览地址（支持视频转码）。 */
+export function completedGalleryFile(params: {
+  kind: CompletedKind;
+  orderId: Text;
+  fileName: Text;
+  forceTranscode?: boolean;
+  adminToken?: number;
+}): Promise<PreviewMedia> {
+  return call<PreviewMedia>("completed_gallery_file", { args: params });
 }
 
 /** 视频源扫描：一个「源文件」目录。 */

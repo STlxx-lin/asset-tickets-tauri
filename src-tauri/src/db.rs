@@ -9,6 +9,7 @@
 //! - `orders`：工单读取、进度证据提取、版本比较
 //! - `health`：数据库健康检查与可修复项（只读 + 幂等 DDL）
 //! - `settings`：审核反馈 / 通知设置 / 功能开关
+//! - `admin_auth`：管理员密码摘要的存取与校验（PBKDF2，库内优先、`.env` 回退）
 //!
 //! 本文件只留共享件：连接、审计写入、行转 JSON、通用 LIKE 构造。
 
@@ -19,6 +20,8 @@ use sqlx::{Column, MySqlPool, Row, TypeInfo, ValueRef};
 // 写死相对 src/ 的路径，lib 构建与测试 include 两种形态都能解析。
 #[path = "db/health.rs"]
 mod health;
+#[path = "db/admin_auth.rs"]
+mod admin_auth;
 #[path = "db/logs.rs"]
 mod logs;
 #[path = "db/orders.rs"]
@@ -34,6 +37,8 @@ mod users;
 // 这属于预期（它们是对外表面而非本 crate 自用），统一 allow 掉。
 #[allow(unused_imports)]
 pub(crate) use health::*;
+#[allow(unused_imports)]
+pub(crate) use admin_auth::*;
 #[allow(unused_imports)]
 pub(crate) use logs::*;
 #[allow(unused_imports)]
@@ -105,11 +110,18 @@ fn row_to_json(row: &sqlx::mysql::MySqlRow) -> serde_json::Value {
 
 
 /// Connect with the URL built by `AppConfig::database_url` (already percent-encoded).
+///
+/// 连接池下限保持 2：工单列表的「部门解析 + 工单 + 日志」三组查询是顺序依赖，
+/// 但每个组内部的 chunk（见 `get_logs_by_order_ids`）以及「工单 + 最近操作记录」
+/// 两个 IPC 之间都会并行吃连接；`min_connections` 保持温手，避免每次访问都现握手。
 pub async fn connect(url: &str) -> Result<MySqlPool, Str> {
     let options: sqlx::mysql::MySqlConnectOptions = url
         .parse()
         .map_err(|err: sqlx::Error| format!("数据库连接串无效: {err}"))?;
-    MySqlPool::connect_with(options)
+    sqlx::mysql::MySqlPoolOptions::new()
+        .min_connections(2)
+        .max_connections(10)
+        .connect_with(options)
         .await
         .map_err(|err| format!("数据库连接失败: {err}"))
 }
