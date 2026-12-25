@@ -1,5 +1,5 @@
 // Tauri 命令客户端。所有数据访问都走这里，前端不持有任何凭据。
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import type {
   AdminLoginResult,
@@ -606,16 +606,35 @@ export interface CompletedItem {
   full_path: Text;
 }
 
-/** 查询美工完成 / 剪辑完成工单卡片列表（部门权限由后端推导）。 */
-export function completedGallery(params: {
-  kind: CompletedKind;
-  search?: Text;
-  department?: Text;
-  page?: number;
-  pageSize?: number;
-  adminToken?: number;
-}): Promise<CompletedGalleryResponse> {
-  return call<CompletedGalleryResponse>("completed_gallery", { args: params });
+/**
+ * 「已完成」加载进度事件（后端 Channel 推送，每次调用一条独立通道）。
+ * - stage：orders / logs / filter / scan / done，带 message 与已耗时
+ * - card：某张卡片扫完 NAS 目录，可以立刻渲染
+ */
+export type GalleryProgress =
+  | { type: "stage"; stage: string; done: number; total: number; message: Text; elapsed_ms: number }
+  | { type: "card"; done: number; total: number; card: CompletedCard };
+
+/**
+ * 查询美工完成 / 剪辑完成工单卡片列表（部门权限由后端推导）。
+ *
+ * 传入 `onProgress` 后端会边查边推：数据库阶段每 700ms 报一次心跳，
+ * 扫描阶段每扫完一张卡片就推一张，前端可以边收边渲染。
+ */
+export function completedGallery(
+  params: {
+    kind: CompletedKind;
+    search?: Text;
+    department?: Text;
+    page?: number;
+    pageSize?: number;
+    adminToken?: number;
+  },
+  onProgress?: (event: GalleryProgress) => void,
+): Promise<CompletedGalleryResponse> {
+  const channel = new Channel<GalleryProgress>();
+  if (onProgress) channel.onmessage = onProgress;
+  return call<CompletedGalleryResponse>("completed_gallery", { args: params, onProgress: channel });
 }
 
 /** 获取某已完成工单的全部成品文件列表（大图弹窗切换用）。 */

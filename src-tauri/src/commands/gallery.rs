@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use futures::StreamExt;
+use tauri::{ipc::Channel, State};
 
 use crate::commands::maintenance::media::{build_preview_file, PreviewFile};
 use crate::db;
@@ -17,6 +18,40 @@ use crate::paths::{self, OrderKey};
 use crate::progress::{calculate_art_status, calculate_edit_status, LogEvidence};
 
 use super::state::AppState;
+
+/// 「已完成」列表的加载进度事件（每次请求一条独立的 `Channel`，并发查询互不串台）。
+///
+/// 阶段顺序：
+/// - `orders`：正在拉工单列表（数据库）
+/// - `logs`：正在拉工单操作记录，用来算美工/剪辑进度（数据库，往往最慢的一步）
+/// - `filter`：正在筛选当前页命中的已完成工单
+/// - `scan`：正在扫 NAS 成品目录生成封面（每张卡片完成就推一张 `card`）
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum GalleryProgress {
+    Stage {
+        stage: String,
+        done: usize,
+        total: usize,
+        message: String,
+        elapsed_ms: u64,
+    },
+    Card {
+        done: usize,
+        total: usize,
+        card: Box<GalleryCard>,
+    },
+}
+
+fn stage_event(stage: &str, done: usize, total: usize, message: String, started: std::time::Instant) -> GalleryProgress {
+    GalleryProgress::Stage {
+        stage: stage.to_string(),
+        done,
+        total,
+        message,
+        elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct GalleryArgs {
@@ -34,7 +69,7 @@ pub struct GalleryArgs {
     pub page_size: Option<usize>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct GalleryCard {
     pub id: String,
     pub department: String,
@@ -355,12 +390,62 @@ fn build_one_card(item: PendingCard, kind: &str, media_server: Option<&crate::me
     }
 }
 
+/// 并发扫 NAS 生成当前页卡片：扫好一张就通过 channel 推一张，返回按原顺序排好的卡片。
+///
+/// 4 路并发（每张卡片内部再按目录回退串行扫描），不会把 SMB 打爆；
+/// 前端拿到 `Card` 事件就能立刻渲染，不必等整页扫完。
+async fn scan_page_cards(
+    page_items: Vec<PendingCard>,
+    kind: String,
+    media_server: Option<crate::media_server::MediaServer>,
+    progress: Channel<GalleryProgress>,
+) -> Result<Vec<GalleryCard>, String> {
+    let page_count = page_items.len();
+    let scanned = std::sync::atomic::AtomicUsize::new(0);
+
+    let stream = futures::stream::iter(page_items.into_iter().enumerate())
+        .map(|(index, item)| {
+            let kind = kind.clone();
+            let ms = media_server.clone();
+            async move {
+                tauri::async_runtime::spawn_blocking(move || build_one_card(item, &kind, ms.as_ref()))
+                    .await
+                    .map(|card| (index, card))
+            }
+        })
+        .buffer_unordered(4);
+
+    let mut ordered: Vec<Option<GalleryCard>> =
+        std::iter::repeat_with(|| None).take(page_count).collect();
+    futures::pin_mut!(stream);
+    while let Some(done_item) = stream.next().await {
+        let (index, card) =
+            done_item.map_err(|err| format!("已完成目录扫描线程异常: {err}"))?;
+        let finished = scanned.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let _ = progress.send(GalleryProgress::Card {
+            done: finished,
+            total: page_count,
+            card: Box::new(card.clone()),
+        });
+        ordered[index] = Some(card);
+    }
+    Ok(ordered.into_iter().flatten().collect())
+}
+
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
 pub async fn completed_gallery(
     state: State<'_, Arc<AppState>>,
     args: GalleryArgs,
+    on_progress: Channel<GalleryProgress>,
 ) -> Result<GalleryResponse, String> {
+    let started = std::time::Instant::now();
+    let send_stage = |stage: &str, done: usize, total: usize, message: String| {
+        let _ = on_progress.send(stage_event(stage, done, total, message, started));
+    };
+
+    send_stage("orders", 0, 0, "正在从数据库读取工单列表…".to_string());
+
     if !matches!(args.kind.as_str(), "art" | "edit") {
         return Err("非法的已完成分类（只支持 art / edit）".to_string());
     }
@@ -368,11 +453,49 @@ pub async fn completed_gallery(
     let pool = pool.as_ref();
     let departments = state.resolve_departments(pool, args.admin_token).await?;
     let orders = db::get_work_orders(pool, &departments).await?;
+    let total_orders = orders.len();
+    send_stage(
+        "logs",
+        0,
+        total_orders,
+        format!("已读取 {total_orders} 张工单，正在查询操作记录…"),
+    );
     if orders.is_empty() {
-        return Ok(GalleryResponse { kind: args.kind, cards: Vec::new(), total: 0, page: 1, page_size: 48 });
+        return Ok(GalleryResponse {
+            kind: args.kind,
+            cards: Vec::new(),
+            total: 0,
+            page: 1,
+            page_size: 48,
+        });
     }
-    let ids: Vec<String> = orders.iter().map(|o| text_field(o, "id")).filter(|s| !s.is_empty()).collect();
-    let logs = db::get_logs_by_order_ids(pool, &ids).await?;
+
+    let ids: Vec<String> = orders
+        .iter()
+        .map(|o| text_field(o, "id"))
+        .filter(|s| !s.is_empty())
+        .collect();
+    // 日志查询放后台任务，用 700ms 心跳往前端报「还在查、已花多少秒」，避免界面像卡死。
+    let pool_for_logs = pool.clone();
+    let mut logs_handle =
+        tauri::async_runtime::spawn(async move { db::get_logs_by_order_ids(&pool_for_logs, &ids).await });
+    let logs = loop {
+        tokio::select! {
+            res = &mut logs_handle => {
+                break res.map_err(|err| format!("查询操作记录任务异常: {err}"))??;
+            }
+            () = tokio::time::sleep(std::time::Duration::from_millis(700)) => {
+                let secs = started.elapsed().as_secs();
+                send_stage(
+                    "logs",
+                    0,
+                    total_orders,
+                    format!("正在查询 {total_orders} 张工单的操作记录（已用 {secs} 秒）…"),
+                );
+            }
+        }
+    };
+
     let search = args.search.unwrap_or_default().trim().to_string();
     let dept_filter = args.department.unwrap_or_default().trim().to_string();
     let filtered = select_completed_orders(orders, &logs, &args.kind, &search, &dept_filter);
@@ -382,34 +505,42 @@ pub async fn completed_gallery(
     let start = (page - 1).saturating_mul(page_size).min(total);
     let end = (start + page_size).min(total);
     let page_items = filtered[start..end].to_vec();
+    let page_count = page_items.len();
+
+    send_stage(
+        "scan",
+        0,
+        page_count,
+        format!("命中 {total} 个已完成工单，本页 {page_count} 张，正在扫描成品目录…"),
+    );
+
+    if page_items.is_empty() {
+        return Ok(GalleryResponse {
+            kind: args.kind,
+            cards: Vec::new(),
+            total,
+            page,
+            page_size,
+        });
+    }
+
     let kind = args.kind.clone();
-    let kind_for_scan = kind.clone();
-    let media_server = state.media_server.clone();
+    let cards = scan_page_cards(page_items, kind.clone(), state.media_server.clone(), on_progress.clone()).await?;
 
-    let cards = tauri::async_runtime::spawn_blocking(move || {
-        let mut out = Vec::with_capacity(filtered.len());
-        for group in page_items.chunks(16) {
-            let handles: Vec<_> = group
-                .iter()
-                .cloned()
-                .map(|item| {
-                    let k = kind_for_scan.clone();
-                    let ms = media_server.clone();
-                    std::thread::spawn(move || build_one_card(item, &k, ms.as_ref()))
-                })
-                .collect();
-            for h in handles {
-                if let Ok(card) = h.join() {
-                    out.push(card);
-                }
-            }
-        }
-        out
+    send_stage(
+        "done",
+        total,
+        total,
+        format!("加载完成，共 {total} 个已完成工单"),
+    );
+
+    Ok(GalleryResponse {
+        kind,
+        cards,
+        total,
+        page,
+        page_size,
     })
-    .await
-    .map_err(|err| format!("已完成目录扫描线程异常: {err}"))?;
-
-    Ok(GalleryResponse { kind, cards, total, page, page_size })
 }
 
 /// 校验工单在当前用户可见部门范围内，并返回其 `OrderKey`。

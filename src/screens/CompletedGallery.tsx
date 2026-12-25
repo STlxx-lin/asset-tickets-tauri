@@ -19,6 +19,7 @@ import {
   type CompletedCard,
   type CompletedItem,
   type CompletedKind,
+  type GalleryProgress,
   type PreviewMedia,
 } from "../lib/api";
 import type { Text } from "../lib/alias";
@@ -47,27 +48,57 @@ export function CompletedGallery({ session }: { session: SessionLike }) {
   const pageSize = 48;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Text | null>(null);
+  /** 后端推来的阶段进度（读取工单 / 操作记录 / 筛选 / 扫描），null 表示没在加载。 */
+  const [stage, setStage] = useState<Extract<GalleryProgress, { type: "stage" }> | null>(null);
+  /** 扫描阶段：已收到的卡片数 / 本页应到手的卡片数。 */
+  const [scanned, setScanned] = useState(0);
+  const [scanTotal, setScanTotal] = useState(0);
+  /** 本轮是否已经收到过卡片（收到前不显示「共 N 个」）。 */
+  const [hasStreamed, setHasStreamed] = useState(false);
 
   const [openCard, setOpenCard] = useState<CompletedCard | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setStage(null);
+    setScanned(0);
+    setScanTotal(0);
+    setHasStreamed(false);
+    // 新一轮先清旧卡片：筛选条件变了不该先闪一屏旧数据
+    setCards([]);
     try {
-      const data = await completedGallery({
-        kind,
-        search: search || undefined,
-        department: deptFilter || undefined,
-        page,
-        pageSize,
-        adminToken: session.adminToken,
-      });
+      const data = await completedGallery(
+        {
+          kind,
+          search: search || undefined,
+          department: deptFilter || undefined,
+          page,
+          pageSize,
+          adminToken: session.adminToken,
+        },
+        (event) => {
+          if (event.type === "stage") {
+            setStage(event);
+            if (event.stage === "scan") setScanTotal(event.total);
+            return;
+          }
+          // card 事件：扫完一张立刻上屏
+          setHasStreamed(true);
+          setScanned(event.done);
+          setScanTotal(event.total);
+          setCards((prev) =>
+            prev.some((c) => c.id === event.card.id) ? prev : [...prev, event.card],
+          );
+        },
+      );
       setCards(data.cards);
       setTotal(data.total);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
+      setStage(null);
     }
   }, [kind, search, deptFilter, page, session.adminToken]);
 
@@ -142,7 +173,7 @@ export function CompletedGallery({ session }: { session: SessionLike }) {
         </select>
 
         <span className="ml-auto flex items-center gap-3 text-caption-2-regular text-text-secondary">
-          <span>共 {total} 个已完成工单</span>
+          <span>{loading && !hasStreamed ? "正在统计…" : `共 ${total} 个已完成工单`}</span>
           <Button size="small" variant="secondary" leadingIcon={RiRefreshLine} disabled={loading} onClick={() => void load()}>
             {loading ? "加载中…" : "刷新"}
           </Button>
@@ -153,6 +184,16 @@ export function CompletedGallery({ session }: { session: SessionLike }) {
         <div className="rounded-lg border border-status-rose-text/40 bg-status-rose-background px-3 py-2 text-caption-2-regular text-text-error-primary">
           {error}
         </div>
+      ) : null}
+
+      {/* 加载进度：数据库阶段给心跳文案，扫描阶段给确定百分比 */}
+      {loading ? (
+        <GalleryLoadingBar
+          stage={stage}
+          scanned={scanned}
+          scanTotal={scanTotal}
+          hasStreamed={hasStreamed}
+        />
       ) : null}
 
       {/* 卡片瀑布网格 */}
@@ -167,6 +208,12 @@ export function CompletedGallery({ session }: { session: SessionLike }) {
             {cards.map((card) => (
               <GalleryCardView key={card.id} card={card} kind={kind} onOpen={() => setOpenCard(card)} />
             ))}
+            {/* 还没扫到的位置用骨架卡占位，页面不再是一片空白 */}
+            {loading
+              ? SKELETON_SLOTS.slice(0, Math.max(0, (scanTotal || 12) - cards.length)).map((slot) => (
+                  <GalleryCardSkeleton key={slot} />
+                ))
+              : null}
           </div>
         )}
       </div>
@@ -191,6 +238,95 @@ export function CompletedGallery({ session }: { session: SessionLike }) {
           onClose={() => setOpenCard(null)}
         />
       ) : null}
+    </div>
+  );
+}
+
+/** 骨架占位的固定序号：key 稳定，不随数组索引变化（占位本身无状态、无顺序依赖）。 */
+const SKELETON_SLOTS = Array.from({ length: 48 }, (_, i) => `skeleton-slot-${i}`);
+
+/** 加载进度条：4 步点亮当前阶段，扫描阶段给「已出 x/y 张」与百分比。 */
+function GalleryLoadingBar({
+  stage,
+  scanned,
+  scanTotal,
+  hasStreamed,
+}: {
+  stage: Extract<GalleryProgress, { type: "stage" }> | null;
+  scanned: number;
+  scanTotal: number;
+  hasStreamed: boolean;
+}) {
+  const steps: { key: string; label: string }[] = [
+    { key: "orders", label: "读取工单" },
+    { key: "logs", label: "读取操作记录" },
+    { key: "filter", label: "筛选已完成" },
+    { key: "scan", label: "扫描成品封面" },
+  ];
+  const current = stage?.stage ?? "orders";
+  const currentIndex = Math.max(0, steps.findIndex((s) => s.key === current));
+  const scanning = current === "scan";
+  const percent =
+    scanning && scanTotal > 0 ? Math.min(100, Math.round((scanned / scanTotal) * 100)) : null;
+  const seconds = stage ? Math.round(stage.elapsed_ms / 1000) : 0;
+
+  return (
+    <div className="flex flex-none flex-col gap-2 rounded-xl border border-separator-border bg-background-secondary-default px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2 text-caption-2-regular text-text-secondary">
+        {steps.map((step, i) => (
+          <span key={step.key} className="flex items-center gap-2">
+            <span
+              className={cx(
+                "inline-flex h-5 items-center gap-1 rounded-full px-2",
+                i < currentIndex && "bg-status-lime-background text-status-lime-text",
+                i === currentIndex && "bg-accent-500/20 font-medium text-accent-300",
+                i > currentIndex && "text-text-tertiary",
+              )}
+            >
+              {i < currentIndex ? "✓" : i + 1}
+              <span>{step.label}</span>
+            </span>
+            {i < steps.length - 1 ? <span className="text-text-tertiary">›</span> : null}
+          </span>
+        ))}
+        <span className="ml-auto tabular-nums text-text-tertiary">已用 {seconds} 秒</span>
+      </div>
+
+      {/* 数据库阶段进度不确定（跑马灯），扫描阶段给确定百分比 */}
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-background-tertiary-default">
+        {percent == null ? (
+          <div className="wms-indeterminate h-full w-1/3 rounded-full bg-accent-500" />
+        ) : (
+          <div
+            className="h-full rounded-full bg-accent-500 transition-[width] duration-200"
+            style={{ width: `${percent}%` }}
+          />
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 text-caption-2-regular text-text-secondary">
+        <span className="min-w-0 truncate">{stage?.message ?? "正在准备…"}</span>
+        {scanning && scanTotal > 0 ? (
+          <span className="ml-auto shrink-0 tabular-nums text-text-primary">
+            {hasStreamed ? `已出 ${scanned} / ${scanTotal} 张` : `0 / ${scanTotal} 张`}
+            {percent != null ? `（${percent}%）` : ""}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** 骨架占位卡：与真实卡片同尺寸，避免扫出来时布局跳动。 */
+function GalleryCardSkeleton() {
+  return (
+    <div className="flex flex-col overflow-hidden rounded-xl border border-border-button-default bg-background-secondary-default">
+      <div className="aspect-[4/3] w-full animate-pulse bg-background-tertiary-default" />
+      <div className="flex flex-col gap-2 p-2.5">
+        <div className="h-3 w-2/3 animate-pulse rounded bg-background-tertiary-default" />
+        <div className="h-3 w-1/2 animate-pulse rounded bg-background-tertiary-default" />
+        <div className="h-3 w-4/5 animate-pulse rounded bg-background-tertiary-default" />
+      </div>
     </div>
   );
 }
