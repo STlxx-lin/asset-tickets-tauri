@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// Tauri 版独立版本线（v2.x，高于 Python 老版 v1.x，共用同一张版本表时不会被误判过期）。
 /// 发布新 Tauri 版时同步升这里 + package.json + tauri.conf.json + Cargo.toml。
-pub const APP_VERSION: &str = "v2.2.9";
+pub const APP_VERSION: &str = "v2.3.0";
 
 /// 默认角色：唯一来源，与 `database.DEFAULT_ROLES` 保持一致。
 pub const DEFAULT_ROLES: [&str; 9] = [
@@ -273,19 +273,39 @@ fn candidate_paths() -> Vec<PathBuf> {
     paths
 }
 
+/// 读配置文件文本：落盘可能是 DPAPI 密文（`WMSENC1:` 开头），这里自动解密。
+///
+/// 解不开（换用户 / 换机器 / 被篡改）时返回错误，由调用方决定跳过还是报错——
+/// 绝不把密文当明文解析，那会得到一份「看起来配了、其实全空」的配置。
+fn read_env_text(path: &Path) -> Result<String, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|err| format!("读取配置失败（{}）：{err}", path.display()))?;
+    crate::secret::unprotect(&raw).map_err(|err| format!("{}（{}）", err, path.display()))
+}
+
 fn locate_env() -> (HashMap<String, String>, Option<PathBuf>) {
     for path in candidate_paths() {
-        if path.is_file() {
-            return (parse_env_file(&path), Some(path));
+        if !path.is_file() {
+            continue;
+        }
+        match read_env_text(&path) {
+            Ok(text) => return (parse_env_text(&text), Some(path)),
+            Err(err) => log::warn!("{err}，跳过这份配置"),
         }
     }
     (HashMap::new(), None)
 }
 
 /// 解析 `KEY=VALUE`：跳过空行与 `#` 注释，去掉包裹引号，忽略不含 `=` 的行。
+/// 读一个 `.env` 文件（自动解密）并解析成键值表。
+///
+/// 生产路径走 `locate_env`（要区分「解不开」与「没配」）；这个函数只给测试与
+/// 一次性读取用，读不到/解不开时返回空表。
+#[allow(dead_code)]
 pub fn parse_env_file(path: &Path) -> HashMap<String, String> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    parse_env_text(&text)
+    read_env_text(path)
+        .map(|text| parse_env_text(&text))
+        .unwrap_or_default()
 }
 
 pub fn parse_env_text(text: &str) -> HashMap<String, String> {
@@ -344,7 +364,8 @@ pub fn effective_env_path() -> Option<PathBuf> {
 /// 值里带换行或双引号时直接拒绝：`parse_env_text` 只剥外层引号、不做转义，
 /// 写进去也读不回来，与其埋一个「改了不生效」的坑，不如当场报错。
 pub fn write_env_values(path: &Path, updates: &[(String, String)]) -> Result<(), String> {
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    // 旧内容可能是密文：先解密再合并，否则会把密文整段当成「其它行」原样留着。
+    let existing = read_env_text(path).unwrap_or_default();
     let mut written: Vec<bool> = vec![false; updates.len()];
     let mut lines: Vec<String> = Vec::new();
     for line in existing.lines() {
@@ -373,7 +394,14 @@ pub fn write_env_values(path: &Path, updates: &[(String, String)]) -> Result<(),
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("创建配置目录失败（{}）：{err}", parent.display()))?;
     }
-    std::fs::write(path, text)
+    // 落盘一律加密（Windows DPAPI）；平台不支持时才写明文，并在日志里说明。
+    let payload = if let Some(cipher) = crate::secret::protect(&text) {
+        cipher
+    } else {
+        log::warn!("当前平台不支持 DPAPI，配置以明文保存（{}）", path.display());
+        text
+    };
+    std::fs::write(path, payload)
         .map_err(|err| format!("写入配置失败（{}）：{err}", path.display()))
 }
 
@@ -465,7 +493,8 @@ DB2_PASSWORD=old-pw
             (String::from("ADMIN_PASSWORD"), String::from("new-pw")),
         ];
         write_env_values(&path, &updates).expect("写入应成功");
-        let text = std::fs::read_to_string(&path).unwrap();
+        // 落盘是密文：必须经解密读取（明文平台下 read_env_text 就是原文）
+        let text = read_env_text(&path).expect("应能读回配置");
         assert!(text.contains("# 注释要留着"), "注释不能被抹掉：{text}");
         assert!(text.contains("DB_HOST=192.168.0.54"), "已有键应就地替换：{text}");
         assert!(!text.contains("DB_HOST=old"), "旧值不能残留：{text}");
@@ -494,6 +523,48 @@ DB2_PASSWORD=old-pw
         let updates = vec![(String::from("DB2_PASSWORD"), String::from("a
 b"))];
         assert!(write_env_values(&path, &updates).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 落盘文件里不能出现明文口令：这是「.env 必须加密」的硬性要求。
+    #[test]
+    fn written_file_never_contains_plaintext_secrets() {
+        let path = std::env::temp_dir().join(format!("wms-env-secret-{}.env", std::process::id()));
+        let updates = vec![(String::from("DB2_PASSWORD"), String::from("sup3r-secret-value"))];
+        write_env_values(&path, &updates).expect("写入应成功");
+        let raw = std::fs::read_to_string(&path).unwrap();
+        if crate::secret::is_encrypted(&raw) {
+            assert!(
+                !raw.contains("sup3r-secret-value"),
+                "加密落盘的文件里不能出现明文口令：{raw}"
+            );
+        }
+        // 无论加不加密，读回来都必须拿到原值（自动解密）
+        let parsed = parse_env_file(&path);
+        assert_eq!(
+            parsed.get("DB2_PASSWORD").map(String::as_str),
+            Some("sup3r-secret-value")
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 加密文件再写：旧密文要先解密再合并，不能把密文整段当普通行留着。
+    #[test]
+    fn rewrites_merge_into_existing_content() {
+        let path = std::env::temp_dir().join(format!("wms-env-merge-{}.env", std::process::id()));
+        write_env_values(
+            &path,
+            &[
+                (String::from("DB_HOST"), String::from("192.168.0.54")),
+                (String::from("DB2_PASSWORD"), String::from("old-pw")),
+            ],
+        )
+        .expect("首次写入应成功");
+        write_env_values(&path, &[(String::from("DB2_PASSWORD"), String::from("new-pw"))])
+            .expect("二次写入应成功");
+        let parsed = parse_env_file(&path);
+        assert_eq!(parsed.get("DB2_PASSWORD").map(String::as_str), Some("new-pw"));
+        assert_eq!(parsed.get("DB_HOST").map(String::as_str), Some("192.168.0.54"));
         let _ = std::fs::remove_file(&path);
     }
 

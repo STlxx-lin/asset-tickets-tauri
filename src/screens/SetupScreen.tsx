@@ -83,7 +83,8 @@ export function SetupFetchForm() {
         <RiInformationLine className="mt-px size-3.5 shrink-0" aria-hidden />
         <span>
           地址返回 <bdi className="font-mono">.env</bdi> 文本（<bdi className="font-mono">KEY=VALUE</bdi>
-          ，可带注释）。配置写到本机，不进安装包、不上传；保存后应用会重启。
+          ，可带注释）。配置写到本机并用 Windows DPAPI 加密（只有当前用户在这台机器上能解开），
+          读取时自动解密；不进安装包、不上传，保存后应用会重启。
           <br />
           内网明文 http：同一局域网内被抓包就能看到里面的数据库密码，只在公司内网用。
         </span>

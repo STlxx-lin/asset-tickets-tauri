@@ -29,6 +29,7 @@ mod process;
 mod progress;
 mod remote;
 mod reports;
+mod secret;
 mod tasks;
 mod video_scan;
 

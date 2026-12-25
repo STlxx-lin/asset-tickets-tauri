@@ -9,6 +9,8 @@
 use sqlx::mysql::MySqlConnectOptions;
 use sqlx::MySqlPool;
 
+#[path = "../src/secret.rs"]
+mod secret;
 #[path = "../src/config.rs"]
 mod config;
 #[path = "../src/db.rs"]

@@ -23,6 +23,8 @@ use sqlx::MySqlPool;
 
 #[path = "../src/admin_order/mod.rs"]
 mod admin_order;
+#[path = "../src/secret.rs"]
+mod secret;
 #[path = "../src/config.rs"]
 mod config;
 #[path = "../src/db.rs"]

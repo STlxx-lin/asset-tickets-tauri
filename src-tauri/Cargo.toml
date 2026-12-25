@@ -1,6 +1,6 @@
 [package]
 name = "workorder-desktop"
-version = "2.2.9"
+version = "2.3.0"
 description = "素材工单管理系统 · Tauri 2 重构版"
 edition = "2021"
 rust-version = "1.90"
@@ -53,6 +53,12 @@ tauri-plugin-updater = "2.14.1"
 # macos 后端而静默降级成 mock（凭据读不到），反之亦然。
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+# DPAPI：把本机 .env 加密落盘（CryptProtectData / CryptUnprotectData），
+# 密钥由系统按「当前用户 + 本机」派生，不落盘、不需要应用自己管密钥。
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Security_Cryptography",
+] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
