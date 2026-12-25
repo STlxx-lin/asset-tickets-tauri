@@ -303,6 +303,93 @@ pub struct ProcessArgs {
     pub reason: Option<String>,
 }
 
+/// 按动作名分发到具体办理实现。
+///
+/// 从 `process_order` 抽出来是为了让命令函数保持短小（clippy pedantic 限制 100 行）；
+/// 缓存作废由调用方在成功之后统一处理。
+async fn dispatch_action(
+    pool: &sqlx::MySqlPool,
+    order: &orders::OrderBrief,
+    actor: &process::Actor,
+    args: &ProcessArgs,
+    token: &str,
+) -> Result<process::ProcessOutcome, String> {
+    let text = args.text.clone().unwrap_or_default();
+    let reason = args.reason.clone().unwrap_or_default();
+    let store_dir = args.product_dir.clone().unwrap_or_default();
+
+    match args.action.as_str() {
+        "photo_upload" => {
+            let photographer = args.photographer.clone().unwrap_or_default();
+            process::photo_upload(
+                pool,
+                order,
+                actor,
+                &photographer,
+                args.source_dir.as_deref(),
+                token,
+            )
+            .await
+        }
+        "photo_distribute_image" => {
+            process::photo_distribute(pool, order, actor, false, token).await
+        }
+        "photo_distribute_video" => {
+            process::photo_distribute(pool, order, actor, true, token).await
+        }
+        "ops_claim" => process::ops_claim(pool, order, actor, &store_dir, token).await,
+        "ops_add_product" => {
+            process::ops_add_product(
+                pool,
+                order,
+                actor,
+                &text,
+                args.keywords.as_deref().unwrap_or(""),
+                args.url.as_deref().unwrap_or(""),
+                token,
+            )
+            .await
+        }
+        "sales_claim" => process::sales_claim(pool, order, actor, &store_dir).await,
+        "art_claim" => process::art_claim(pool, order, actor, token).await,
+        "art_select_product" => {
+            process::art_select_product(pool, order, actor, &store_dir).await
+        }
+        "art_distribute_ops" => {
+            process::art_distribute(pool, order, actor, "01运营", &store_dir).await
+        }
+        "art_distribute_sales" => {
+            process::art_distribute(pool, order, actor, "02销售", &store_dir).await
+        }
+        "edit_claim" => process::edit_claim(pool, order, actor, token).await,
+        "edit_select_product" => {
+            process::edit_select_product(pool, order, actor, &store_dir).await
+        }
+        "edit_submit" => process::edit_submit(pool, order, actor, token).await,
+        "edit_distribute_ops" => {
+            process::edit_distribute(pool, order, actor, "ops", token).await
+        }
+        "edit_distribute_sales" => {
+            process::edit_distribute(pool, order, actor, "sales", token).await
+        }
+        "video_review_approve" => process::video_review_approve(pool, order, actor, token).await,
+        "video_review_reject" => {
+            process::video_review_reject(pool, order, actor, &reason, token).await
+        }
+        "video_post_approve" => process::video_post_approve(pool, order, actor, token).await,
+        "video_post_reject" => {
+            process::video_post_reject(pool, order, actor, &reason, token).await
+        }
+        "art_post_approve_ops" => process::art_post_approve(pool, order, actor, "ops").await,
+        "art_post_approve_sales" => process::art_post_approve(pool, order, actor, "sales").await,
+        "art_post_reject_ops" => process::art_post_reject(pool, order, actor, &reason, "ops").await,
+        "art_post_reject_sales" => {
+            process::art_post_reject(pool, order, actor, &reason, "sales").await
+        }
+        other => Err(format!("未知动作: {other}")),
+    }
+}
+
 #[tauri::command]
 pub async fn process_order(
     state: State<'_, Arc<AppState>>,
@@ -336,78 +423,10 @@ pub async fn process_order(
         nas_policy::ensure_writable(&format!("动作「{}」涉及素材搬运", args.action))?;
     }
     let token = orders::api_token(pool, &state.config().api_token).await;
-    let text = args.text.unwrap_or_default();
-    let reason = args.reason.unwrap_or_default();
-    let store_dir = args.product_dir.clone().unwrap_or_default();
-
-    match args.action.as_str() {
-        "photo_upload" => {
-            let photographer = args.photographer.unwrap_or_default();
-            process::photo_upload(
-                pool,
-                &order,
-                &actor,
-                &photographer,
-                args.source_dir.as_deref(),
-                &token,
-            )
-            .await
-        }
-        "photo_distribute_image" => {
-            process::photo_distribute(pool, &order, &actor, false, &token).await
-        }
-        "photo_distribute_video" => {
-            process::photo_distribute(pool, &order, &actor, true, &token).await
-        }
-        "ops_claim" => process::ops_claim(pool, &order, &actor, &store_dir, &token).await,
-        "ops_add_product" => {
-            process::ops_add_product(
-                pool,
-                &order,
-                &actor,
-                &text,
-                args.keywords.as_deref().unwrap_or(""),
-                args.url.as_deref().unwrap_or(""),
-                &token,
-            )
-            .await
-        }
-        "sales_claim" => process::sales_claim(pool, &order, &actor, &store_dir).await,
-        "art_claim" => process::art_claim(pool, &order, &actor, &token).await,
-        "art_select_product" => {
-            process::art_select_product(pool, &order, &actor, &store_dir).await
-        }
-        "art_distribute_ops" => {
-            process::art_distribute(pool, &order, &actor, "01运营", &store_dir).await
-        }
-        "art_distribute_sales" => {
-            process::art_distribute(pool, &order, &actor, "02销售", &store_dir).await
-        }
-        "edit_claim" => process::edit_claim(pool, &order, &actor, &token).await,
-        "edit_select_product" => {
-            process::edit_select_product(pool, &order, &actor, &store_dir).await
-        }
-        "edit_submit" => process::edit_submit(pool, &order, &actor, &token).await,
-        "edit_distribute_ops" => {
-            process::edit_distribute(pool, &order, &actor, "ops", &token).await
-        }
-        "edit_distribute_sales" => {
-            process::edit_distribute(pool, &order, &actor, "sales", &token).await
-        }
-        "video_review_approve" => process::video_review_approve(pool, &order, &actor, &token).await,
-        "video_review_reject" => {
-            process::video_review_reject(pool, &order, &actor, &reason, &token).await
-        }
-        "video_post_approve" => process::video_post_approve(pool, &order, &actor, &token).await,
-        "video_post_reject" => {
-            process::video_post_reject(pool, &order, &actor, &reason, &token).await
-        }
-        "art_post_approve_ops" => process::art_post_approve(pool, &order, &actor, "ops").await,
-        "art_post_approve_sales" => process::art_post_approve(pool, &order, &actor, "sales").await,
-        "art_post_reject_ops" => process::art_post_reject(pool, &order, &actor, &reason, "ops").await,
-        "art_post_reject_sales" => {
-            process::art_post_reject(pool, &order, &actor, &reason, "sales").await
-        }
-        other => Err(format!("未知动作: {other}")),
+    let outcome = dispatch_action(pool, &order, &actor, &args, &token).await;
+    // 办理会改状态与进度：成功后立刻作废「已完成」缓存
+    if outcome.is_ok() {
+        crate::commands::gallery::invalidate_cache();
     }
+    outcome
 }

@@ -69,6 +69,7 @@ pub async fn order_delete(
     let (key, product) = load_key(pool, &args.order_id).await?;
     let outcome = admin_order::delete_order(pool, &key, product.as_deref()).await?;
     let _ = orders::add_log(pool, "管理员", "删除工单", &format!("ID={}", key.id), "", "管理员").await;
+    crate::commands::gallery::invalidate_cache();
     db::audit(pool, "order_delete", &format!("删除工单 ID={} 部门={} 名称={}", key.id, key.department, key.name), "").await;
     Ok(outcome)
 }
@@ -128,6 +129,7 @@ pub async fn order_path_delete(
         "管理员",
     )
     .await;
+    crate::commands::gallery::invalidate_cache();
     Ok(())
 }
 
@@ -203,6 +205,7 @@ pub async fn order_clean_video(
         "",
     )
     .await;
+    crate::commands::gallery::invalidate_cache();
     Ok(outcome)
 }
 

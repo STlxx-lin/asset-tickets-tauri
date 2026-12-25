@@ -388,6 +388,7 @@ pub async fn settings_add_named(
     let pool = pool.as_ref();
     db::add_named(pool, table, &name.to_string()).await?;
     db::audit(pool, "settings_add_named", &format!("{} 新增 {}", args.kind, name), "").await;
+    crate::commands::gallery::invalidate_cache();
     Ok(())
 }
 
@@ -405,6 +406,7 @@ pub async fn settings_remove_named(
     if removed {
         db::audit(pool, "settings_remove_named", &format!("{} 删除 {}", args.kind, args.name), "").await;
     }
+    crate::commands::gallery::invalidate_cache();
     Ok(removed)
 }
 
@@ -452,6 +454,7 @@ pub async fn settings_save_user(
         "",
     )
     .await;
+    crate::commands::gallery::invalidate_cache();
     Ok(saved)
 }
 
@@ -475,5 +478,6 @@ pub async fn settings_delete_user(
     if deleted {
         db::audit(pool, "settings_delete_user", &format!("删除用户 id={}", args.id), "").await;
     }
+    crate::commands::gallery::invalidate_cache();
     Ok(deleted)
 }

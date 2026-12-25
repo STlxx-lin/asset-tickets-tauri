@@ -5,7 +5,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use futures::StreamExt;
@@ -193,6 +194,7 @@ fn normalize_nas_path_local(raw: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
+#[derive(Clone)]
 struct FoundFiles {
     images: Vec<GalleryItem>,
     videos: Vec<GalleryItem>,
@@ -262,6 +264,124 @@ fn scan_dirs(roots: &[PathBuf]) -> FoundFiles {
     FoundFiles { images, videos }
 }
 
+/// 「已完成」列表的进程内缓存：数据库层与 NAS 扫描层分开，各有 TTL。
+///
+/// 为什么分两层：
+/// - 数据库层（工单 + 操作记录 → 进度）随工单变化，TTL 短（30 秒）
+/// - NAS 扫描层（每个工单的成品目录）很少变，TTL 长（5 分钟），也最省时间
+///
+/// 任何会改工单 / 进度 / 成品目录的写操作都会调 [`invalidate_cache`] 立刻作废；
+/// 缓存只在本进程内有效，重启即空，不会把旧数据带进新会话。
+const DB_TTL: Duration = Duration::from_secs(30);
+const SCAN_TTL: Duration = Duration::from_secs(300);
+/// 扫描结果条数上限：超了整体清空（931 个工单 × 2 类约 1900 条，留一倍余量）。
+const MAX_SCAN_ENTRIES: usize = 4000;
+
+/// 数据库层缓存值：（工单列表, 操作记录）。
+type DbSnapshot = (Arc<Vec<serde_json::Value>>, Arc<Vec<LogEvidence>>);
+
+struct DbCacheEntry {
+    orders: Arc<Vec<serde_json::Value>>,
+    logs: Arc<Vec<LogEvidence>>,
+    at: Instant,
+}
+
+struct ScanCacheEntry {
+    found: FoundFiles,
+    at: Instant,
+}
+
+#[derive(Default)]
+struct GalleryCache {
+    /// key：部门范围（管理员是全部部门），同一范围共用一份工单与日志。
+    db: HashMap<String, DbCacheEntry>,
+    /// key：`分类|部门|工单号|型号|名称`。
+    scans: HashMap<String, ScanCacheEntry>,
+}
+
+fn cache() -> &'static Mutex<GalleryCache> {
+    static CACHE: OnceLock<Mutex<GalleryCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(GalleryCache::default()))
+}
+
+/// 作废全部缓存：写操作成功后调用，下一次加载重新查库、重新扫盘。
+pub fn invalidate_cache() {
+    let mut guard = cache().lock().unwrap_or_else(PoisonError::into_inner);
+    guard.db.clear();
+    guard.scans.clear();
+}
+
+fn db_cache_get(scope: &str) -> Option<DbSnapshot> {
+    let mut guard = cache().lock().unwrap_or_else(PoisonError::into_inner);
+    match guard.db.get(scope) {
+        Some(entry) if entry.at.elapsed() < DB_TTL => {
+            Some((Arc::clone(&entry.orders), Arc::clone(&entry.logs)))
+        }
+        Some(_) => {
+            guard.db.remove(scope);
+            None
+        }
+        None => None,
+    }
+}
+
+fn db_cache_put(
+    scope: String,
+    orders: Arc<Vec<serde_json::Value>>,
+    logs: Arc<Vec<LogEvidence>>,
+) {
+    let mut guard = cache().lock().unwrap_or_else(PoisonError::into_inner);
+    guard.db.insert(
+        scope,
+        DbCacheEntry {
+            orders,
+            logs,
+            at: Instant::now(),
+        },
+    );
+}
+
+fn scan_cache_key(kind: &str, key: &OrderKey) -> String {
+    format!("{kind}|{}|{}|{}|{}", key.department, key.id, key.model, key.name)
+}
+
+fn scan_cache_get(cache_key: &str) -> Option<FoundFiles> {
+    let mut guard = cache().lock().unwrap_or_else(PoisonError::into_inner);
+    match guard.scans.get(cache_key) {
+        Some(entry) if entry.at.elapsed() < SCAN_TTL => Some(entry.found.clone()),
+        Some(_) => {
+            guard.scans.remove(cache_key);
+            None
+        }
+        None => None,
+    }
+}
+
+fn scan_cache_put(cache_key: String, found: FoundFiles) {
+    let mut guard = cache().lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.scans.len() >= MAX_SCAN_ENTRIES {
+        guard.scans.clear();
+    }
+    guard.scans.insert(
+        cache_key,
+        ScanCacheEntry {
+            found,
+            at: Instant::now(),
+        },
+    );
+}
+
+/// 带缓存的目录扫描：命中就跳过 SMB 目录遍历（这是整页加载里最慢的一步）。
+fn collect_for_kind_cached(kind: &str, key: &OrderKey) -> FoundFiles {
+    let cache_key = scan_cache_key(kind, key);
+    if let Some(found) = scan_cache_get(&cache_key) {
+        return found;
+    }
+    let found = collect_for_kind(kind, key);
+    scan_cache_put(cache_key, found.clone());
+    found
+}
+
 /// 高优先级前 2 个目录（运营部 + 销售部分发目录）合并扫描；若为空再依次回退。
 fn collect_priority(roots: &[PathBuf], kind: &str) -> FoundFiles {
     let want_img = kind == "art";
@@ -319,7 +439,7 @@ struct PendingCard {
 }
 
 fn select_completed_orders(
-    orders: Vec<serde_json::Value>,
+    orders: &[serde_json::Value],
     logs: &[LogEvidence],
     kind: &str,
     search: &str,
@@ -334,7 +454,7 @@ fn select_completed_orders(
     let search_lc = search.to_lowercase();
     let mut out = Vec::new();
     for order in orders {
-        let input = db::to_progress_input(&order);
+        let input = db::to_progress_input(order);
         let own_logs: &[LogEvidence] = by_order.get(input.id.as_str()).map(Vec::as_slice).unwrap_or_default();
         let art_progress = calculate_art_status(&input, own_logs);
         let edit_progress = calculate_edit_status(&input, own_logs);
@@ -342,12 +462,12 @@ fn select_completed_orders(
         if !completed {
             continue;
         }
-        let department = text_field(&order, "department");
+        let department = text_field(order, "department");
         if !dept_filter.is_empty() && department != dept_filter {
             continue;
         }
-        let model = text_field(&order, "model");
-        let name = text_field(&order, "name");
+        let model = text_field(order, "model");
+        let name = text_field(order, "name");
         if !search_lc.is_empty() && !format!("{} {model} {name} {department}", input.id).to_lowercase().contains(&search_lc) {
             continue;
         }
@@ -357,10 +477,10 @@ fn select_completed_orders(
             department,
             model,
             name,
-            status: text_field(&order, "status"),
-            creator: text_field(&order, "creator"),
-            requester: text_field(&order, "requester"),
-            updated_at: text_field(&order, "updated_at"),
+            status: text_field(order, "status"),
+            creator: text_field(order, "creator"),
+            requester: text_field(order, "requester"),
+            updated_at: text_field(order, "updated_at"),
             art_progress,
             edit_progress,
             key,
@@ -371,7 +491,7 @@ fn select_completed_orders(
 
 fn build_one_card(item: PendingCard, kind: &str, media_server: Option<&crate::media_server::MediaServer>) -> GalleryCard {
     let PendingCard { id, department, model, name, status, creator, requester, updated_at, art_progress, edit_progress, key } = item;
-    let found = collect_for_kind(kind, &key);
+    let found = collect_for_kind_cached(kind, &key);
     let cover = found.images.first().or_else(|| found.videos.first()).cloned();
     let (cover_url, cover_name) = match cover {
         Some(c) => {
@@ -432,27 +552,30 @@ async fn scan_page_cards(
     Ok(ordered.into_iter().flatten().collect())
 }
 
-#[tauri::command]
-#[allow(clippy::needless_pass_by_value)]
-pub async fn completed_gallery(
-    state: State<'_, Arc<AppState>>,
-    args: GalleryArgs,
-    on_progress: Channel<GalleryProgress>,
-) -> Result<GalleryResponse, String> {
-    let started = std::time::Instant::now();
-    let send_stage = |stage: &str, done: usize, total: usize, message: String| {
-        let _ = on_progress.send(stage_event(stage, done, total, message, started));
-    };
-
-    send_stage("orders", 0, 0, "正在从数据库读取工单列表…".to_string());
-
-    if !matches!(args.kind.as_str(), "art" | "edit") {
-        return Err("非法的已完成分类（只支持 art / edit）".to_string());
+/// 取工单与操作记录：命中缓存直接返回，否则查库并写入缓存。
+///
+/// 拆出来是为了让 `completed_gallery` 只剩「筛选 + 扫描 + 组装」三件事可读。
+async fn load_orders_and_logs<F>(
+    pool: &sqlx::MySqlPool,
+    departments: &[String],
+    scope: String,
+    send_stage: &F,
+    started: Instant,
+) -> Result<DbSnapshot, String>
+where
+    F: Fn(&str, usize, usize, String),
+{
+    if let Some(hit) = db_cache_get(&scope) {
+        send_stage(
+            "orders",
+            hit.0.len(),
+            hit.0.len(),
+            format!("命中缓存（{} 张工单），跳过数据库查询…", hit.0.len()),
+        );
+        return Ok(hit);
     }
-    let pool = state.require_pool()?;
-    let pool = pool.as_ref();
-    let departments = state.resolve_departments(pool, args.admin_token).await?;
-    let orders = db::get_work_orders(pool, &departments).await?;
+
+    let orders = Arc::new(db::get_work_orders(pool, departments).await?);
     let total_orders = orders.len();
     send_stage(
         "logs",
@@ -461,13 +584,7 @@ pub async fn completed_gallery(
         format!("已读取 {total_orders} 张工单，正在查询操作记录…"),
     );
     if orders.is_empty() {
-        return Ok(GalleryResponse {
-            kind: args.kind,
-            cards: Vec::new(),
-            total: 0,
-            page: 1,
-            page_size: 48,
-        });
+        return Ok((orders, Arc::new(Vec::new())));
     }
 
     let ids: Vec<String> = orders
@@ -495,10 +612,46 @@ pub async fn completed_gallery(
             }
         }
     };
+    let logs = Arc::new(logs);
+    db_cache_put(scope, Arc::clone(&orders), Arc::clone(&logs));
+    Ok((orders, logs))
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)]
+pub async fn completed_gallery(
+    state: State<'_, Arc<AppState>>,
+    args: GalleryArgs,
+    on_progress: Channel<GalleryProgress>,
+) -> Result<GalleryResponse, String> {
+    let started = Instant::now();
+    let send_stage = |stage: &str, done: usize, total: usize, message: String| {
+        let _ = on_progress.send(stage_event(stage, done, total, message, started));
+    };
+
+    send_stage("orders", 0, 0, "正在从数据库读取工单列表…".to_string());
+
+    if !matches!(args.kind.as_str(), "art" | "edit") {
+        return Err("非法的已完成分类（只支持 art / edit）".to_string());
+    }
+    let pool = state.require_pool()?;
+    let pool = pool.as_ref();
+    let departments = state.resolve_departments(pool, args.admin_token).await?;
+    let scope = departments.join("\u{1}");
+    let (orders, logs) = load_orders_and_logs(pool, &departments, scope, &send_stage, started).await?;
+    if orders.is_empty() {
+        return Ok(GalleryResponse {
+            kind: args.kind,
+            cards: Vec::new(),
+            total: 0,
+            page: 1,
+            page_size: 48,
+        });
+    }
 
     let search = args.search.unwrap_or_default().trim().to_string();
     let dept_filter = args.department.unwrap_or_default().trim().to_string();
-    let filtered = select_completed_orders(orders, &logs, &args.kind, &search, &dept_filter);
+    let filtered = select_completed_orders(&orders, &logs, &args.kind, &search, &dept_filter);
     let total = filtered.len();
     let page_size = args.page_size.unwrap_or(48).clamp(1, 100);
     let page = args.page.unwrap_or(1).max(1);
@@ -585,7 +738,7 @@ pub async fn completed_gallery_items(
     let key = key_for_scoped_order(&state, &args.kind, &args.order_id, args.admin_token).await?;
     let kind = args.kind.clone();
     let mut found = tauri::async_runtime::spawn_blocking(move || {
-        collect_for_kind(&kind, &key)
+        collect_for_kind_cached(&kind, &key)
     })
     .await
     .map_err(|err| format!("成品目录扫描失败: {err}"))?;

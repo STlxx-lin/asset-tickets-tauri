@@ -102,6 +102,7 @@ pub async fn order_create(
         &actor.user_name,
     )
     .await;
+    crate::commands::gallery::invalidate_cache();
     Ok(CreateResult {
         order_id,
         remote_error,
@@ -161,5 +162,6 @@ pub async fn order_update(
         "管理员",
     )
     .await;
+    crate::commands::gallery::invalidate_cache();
     Ok(outcome)
 }

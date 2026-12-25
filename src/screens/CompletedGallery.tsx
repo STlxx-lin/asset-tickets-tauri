@@ -27,6 +27,18 @@ import { formatSize } from "../lib/format";
 import { StatusPill } from "../components/StatusPill";
 import { cx } from "@/utils/cx";
 
+/** 页面级缓存：切标签、翻页时先秒出旧数据，过期再后台静默刷新。 */
+interface CachedPage {
+  cards: CompletedCard[];
+  total: number;
+  at: number;
+}
+const PAGE_CACHE = new Map<string, CachedPage>();
+/** 前端缓存有效期：超过就静默重新拉一遍（后端还有 30 秒 / 5 分钟两层缓存兜着）。 */
+const PAGE_CACHE_TTL = 60_000;
+const pageKey = (kind: string, search: string, dept: string, page: number) =>
+  `${kind}|${search}|${dept}|${page}`;
+
 interface SessionLike {
   isAdmin: boolean;
   adminToken?: number;
@@ -58,15 +70,32 @@ export function CompletedGallery({ session }: { session: SessionLike }) {
 
   const [openCard, setOpenCard] = useState<CompletedCard | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (options?: { force?: boolean }) => {
+    const key = pageKey(kind, search, deptFilter, page);
+    const cached = options?.force ? undefined : PAGE_CACHE.get(key);
+    const fresh = cached != null && Date.now() - cached.at < PAGE_CACHE_TTL;
+
     setError(null);
-    setStage(null);
-    setScanned(0);
-    setScanTotal(0);
-    setHasStreamed(false);
-    // 新一轮先清旧卡片：筛选条件变了不该先闪一屏旧数据
-    setCards([]);
+    if (cached) {
+      // 有缓存：立刻渲染，不显示进度条；没过期就直接用，过期了后台静默刷新
+      setCards(cached.cards);
+      setTotal(cached.total);
+      setHasStreamed(true);
+      setStage(null);
+      if (fresh) {
+        setLoading(false);
+        return;
+      }
+      setLoading(false);
+    } else {
+      setLoading(true);
+      setStage(null);
+      setScanned(0);
+      setScanTotal(0);
+      setHasStreamed(false);
+      // 新一轮先清旧卡片：筛选条件变了不该先闪一屏旧数据
+      setCards([]);
+    }
     try {
       const data = await completedGallery(
         {
@@ -83,17 +112,20 @@ export function CompletedGallery({ session }: { session: SessionLike }) {
             if (event.stage === "scan") setScanTotal(event.total);
             return;
           }
-          // card 事件：扫完一张立刻上屏
+          // card 事件：扫完一张立刻上屏（静默刷新时不追加，避免列表跳变）
           setHasStreamed(true);
           setScanned(event.done);
           setScanTotal(event.total);
-          setCards((prev) =>
-            prev.some((c) => c.id === event.card.id) ? prev : [...prev, event.card],
-          );
+          if (!cached) {
+            setCards((prev) =>
+              prev.some((c) => c.id === event.card.id) ? prev : [...prev, event.card],
+            );
+          }
         },
       );
       setCards(data.cards);
       setTotal(data.total);
+      PAGE_CACHE.set(key, { cards: data.cards, total: data.total, at: Date.now() });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -174,7 +206,7 @@ export function CompletedGallery({ session }: { session: SessionLike }) {
 
         <span className="ml-auto flex items-center gap-3 text-caption-2-regular text-text-secondary">
           <span>{loading && !hasStreamed ? "正在统计…" : `共 ${total} 个已完成工单`}</span>
-          <Button size="small" variant="secondary" leadingIcon={RiRefreshLine} disabled={loading} onClick={() => void load()}>
+          <Button size="small" variant="secondary" leadingIcon={RiRefreshLine} disabled={loading} onClick={() => void load({ force: true })}>
             {loading ? "加载中…" : "刷新"}
           </Button>
         </span>
