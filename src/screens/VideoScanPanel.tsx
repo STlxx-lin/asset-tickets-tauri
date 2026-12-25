@@ -3,7 +3,7 @@ import { RiDownload2Line, RiRefreshLine, RiSearchLine } from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
 import { toast } from "@/components/base/toast/toast";
 import { videoScanExport, videoScanSources } from "../lib/api";
-import type { ScanReport } from "../lib/api";
+import type { ScanProgress, ScanReport } from "../lib/api";
 import type { Text } from "../lib/alias";
 import { formatSize } from "../lib/format";
 
@@ -12,6 +12,75 @@ import { cx } from "@/utils/cx";
  * 视频源扫描：只读列出 02视频部 下每个工单目录的待清理文件与占用空间，
  * 并标注 01原始素材 里是否有备份。清理仍走工单上的「清理视频源」（逐单）。
  */
+/** 扫描进度条：4 步点亮当前阶段，核对阶段给「已核对 x/y」与百分比。 */
+function ScanProgressBar({
+  stage,
+  checked,
+  checkTotal,
+}: {
+  stage: Extract<ScanProgress, { type: "stage" }> | null;
+  checked: number;
+  checkTotal: number;
+}) {
+  const steps: { key: string; label: string }[] = [
+    { key: "index", label: "建立原始素材索引" },
+    { key: "find", label: "查找源文件目录" },
+    { key: "check", label: "逐个核对" },
+    { key: "done", label: "完成" },
+  ];
+  const current = stage?.stage ?? "index";
+  const currentIndex = Math.max(0, steps.findIndex((s) => s.key === current));
+  const checking = current === "check";
+  const percent =
+    checking && checkTotal > 0 ? Math.min(100, Math.round((checked / checkTotal) * 100)) : null;
+  const seconds = stage ? Math.round(stage.elapsed_ms / 1000) : 0;
+
+  return (
+    <div className="flex flex-none flex-col gap-2 rounded-xl border border-separator-border bg-background-secondary-default px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2 text-caption-2-regular text-text-secondary">
+        {steps.map((step, i) => (
+          <span key={step.key} className="flex items-center gap-2">
+            <span
+              className={cx(
+                "inline-flex h-5 items-center gap-1 rounded-full px-2",
+                i < currentIndex && "bg-status-lime-background text-status-lime-text",
+                i === currentIndex && "bg-accent-500/20 font-medium text-accent-300",
+                i > currentIndex && "text-text-tertiary",
+              )}
+            >
+              {i < currentIndex ? "✓" : i + 1}
+              <span>{step.label}</span>
+            </span>
+            {i < steps.length - 1 ? <span className="text-text-tertiary">›</span> : null}
+          </span>
+        ))}
+        <span className="ml-auto tabular-nums text-text-tertiary">已用 {seconds} 秒</span>
+      </div>
+
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-background-tertiary-default">
+        {percent == null ? (
+          <div className="wms-indeterminate h-full w-1/3 rounded-full bg-accent-500" />
+        ) : (
+          <div
+            className="h-full rounded-full bg-accent-500 transition-[width] duration-200"
+            style={{ width: `${percent}%` }}
+          />
+        )}
+      </div>
+
+      <div className="flex items-center gap-2 text-caption-2-regular text-text-secondary">
+        <span className="min-w-0 truncate">{stage?.message ?? "正在准备…"}</span>
+        {checking && checkTotal > 0 ? (
+          <span className="ml-auto shrink-0 tabular-nums text-text-primary">
+            已核对 {checked} / {checkTotal}
+            {percent != null ? `（${percent}%）` : ""}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function VideoScanPanel({ adminToken }: { adminToken: number }) {
   const [report, setReport] = useState<ScanReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -19,16 +88,54 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
   const [keyword, setKeyword] = useState("");
   const [onlyNoBackup, setOnlyNoBackup] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** 后端推来的阶段进度；null 表示没在扫描。 */
+  const [stage, setStage] = useState<Extract<ScanProgress, { type: "stage" }> | null>(null);
+  /** 核对阶段：已核对 / 总数。 */
+  const [checked, setChecked] = useState(0);
+  const [checkTotal, setCheckTotal] = useState(0);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    setStage(null);
+    setChecked(0);
+    setCheckTotal(0);
+    setReport(null);
     try {
-      setReport(await videoScanSources(adminToken));
+      const data = await videoScanSources(adminToken, (event) => {
+        if (event.type === "stage") {
+          setStage(event);
+          if (event.stage === "check") setCheckTotal(event.total);
+          return;
+        }
+        // item：核对完一条就上屏，统计卡同步累加
+        setChecked(event.done);
+        setCheckTotal(event.total);
+        setReport((prev) => {
+          const base: ScanReport = prev ?? {
+            root: "",
+            items: [],
+            no_backup_count: 0,
+            total_files: 0,
+            total_bytes: 0,
+            skipped: [],
+          };
+          if (base.items.some((i) => i.path === event.item.path)) return base;
+          return {
+            ...base,
+            items: [...base.items, event.item],
+            no_backup_count: base.no_backup_count + (event.item.has_raw_backup ? 0 : 1),
+            total_files: base.total_files + event.item.non_drp_count,
+            total_bytes: base.total_bytes + event.item.size_bytes,
+          };
+        });
+      });
+      setReport(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
+      setStage(null);
     }
   }, [adminToken]);
 
@@ -147,6 +254,11 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
         </div>
       ) : null}
 
+      {/* 扫描进度：4 步点亮当前阶段，核对阶段给确定百分比与已核对数量 */}
+      {loading ? (
+        <ScanProgressBar stage={stage} checked={checked} checkTotal={checkTotal} />
+      ) : null}
+
       <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-separator-border bg-background-primary-default">
         <table className="w-full min-w-[880px] table-fixed border-collapse text-caption-1-regular [&_td]:overflow-hidden tracking-normal leading-normal">
           <colgroup>
@@ -171,7 +283,7 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
             {rows.length === 0 ? (
               <tr>
                 <td colSpan={6} className="px-4 py-10 text-center text-xs text-text-secondary">
-                  {loading ? "正在扫描 02视频部…（首次扫描可能较慢）" : "没有匹配的目录"}
+                  {loading ? stage?.message ?? "正在扫描 02视频部…" : "没有匹配的目录"}
                 </td>
               </tr>
             ) : null}

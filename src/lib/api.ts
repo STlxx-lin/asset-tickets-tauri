@@ -684,9 +684,28 @@ export interface ScanReport {
   skipped: Text[];
 }
 
-/** 只读扫描 02视频部 源目录（仅管理员）。 */
-export function videoScanSources(adminToken: number): Promise<ScanReport> {
-  return call<ScanReport>("video_scan_sources", { args: { adminToken } });
+/**
+ * 视频源扫描进度事件（后端 Channel 推送）。
+ * - stage：index（建原始素材索引）/ find（找源文件目录）/ check（逐个核对）/ done
+ * - item：某个工单目录核对完成，可以立刻渲染这一行
+ */
+export type ScanProgress =
+  | { type: "stage"; stage: string; message: Text; done: number; total: number; elapsed_ms: number }
+  | { type: "item"; done: number; total: number; item: ScanItem };
+
+/**
+ * 只读扫描 02视频部 源目录（仅管理员）。
+ *
+ * 传入 `onProgress` 后端会边扫边推：阶段心跳 + 每核对完一个工单推一条，
+ * 前端可以边收边渲染表格与统计卡。
+ */
+export function videoScanSources(
+  adminToken: number,
+  onProgress?: (event: ScanProgress) => void,
+): Promise<ScanReport> {
+  const channel = new Channel<ScanProgress>();
+  if (onProgress) channel.onmessage = onProgress;
+  return call<ScanReport>("video_scan_sources", { args: { adminToken }, onProgress: channel });
 }
 
 /** 导出扫描结果到指定目录（仅管理员）。 */

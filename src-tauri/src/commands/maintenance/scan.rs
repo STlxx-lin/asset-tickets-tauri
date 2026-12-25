@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{ipc::Channel, State};
 
 use crate::commands::AppState;
 use super::media::AdminTokenArgs;
@@ -17,13 +17,19 @@ use super::media::AdminTokenArgs;
 pub async fn video_scan_sources(
     state: State<'_, Arc<AppState>>,
     args: AdminTokenArgs,
+    on_progress: Channel<crate::video_scan::ScanProgress>,
 ) -> Result<crate::video_scan::ScanReport, String> {
     state.require_admin(args.admin_token)?;
     // 扫描是同步递归 `std::fs::read_dir`（网络盘慢时数百毫秒到数秒），必须放到阻塞线程池，
     // 否则会占住 tokio worker、卡住同一运行时上的其它命令。
-    let report = tauri::async_runtime::spawn_blocking(crate::video_scan::scan_video_sources)
-        .await
-        .map_err(|err| format!("扫描线程异常: {err}"))?;
+    // 进度经 Channel 推给前端：阶段心跳 + 每核对完一个工单就推一条 item。
+    let report = tauri::async_runtime::spawn_blocking(move || {
+        crate::video_scan::scan_with(&|event| {
+            let _ = on_progress.send(event);
+        })
+    })
+    .await
+    .map_err(|err| format!("扫描线程异常: {err}"))?;
     Ok(report)
 }
 

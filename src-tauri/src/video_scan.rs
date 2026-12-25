@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::fmt::Write as _;
+use std::time::Instant;
 
 use serde::Serialize;
 
@@ -152,20 +153,49 @@ fn tally(source_dir: &Path) -> (u64, u64, u64) {
     (non_drp, drp, bytes)
 }
 
-/// 在 01原始素材 里找对应备份：返回（是否有有效备份、摄影师、路径、文件数、说明）。
-fn find_raw_backup(department: &str, folder_name: &str) -> (bool, String, String, u64, String) {
+/// 扫描进度事件（通过每次请求独立的 `Channel` 推给前端）。
+///
+/// - `stage`：阶段切换与心跳（index / find / check / done）
+/// - `item`：某个工单目录核对完成，前端可以立刻渲染这一行
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ScanProgress {
+    Stage {
+        stage: String,
+        message: String,
+        done: usize,
+        total: usize,
+        elapsed_ms: u64,
+    },
+    Item {
+        done: usize,
+        total: usize,
+        item: ScanItem,
+    },
+}
+
+/// 01原始素材 里的一个候选目录（索引项）。
+struct RawIndexEntry {
+    photographer: String,
+    department: String,
+    name: String,
+    path: PathBuf,
+}
+
+/// 一次遍历建好 01原始素材 的候选目录索引；返回（索引, 盘是否可达）。
+///
+/// 原来的实现是**每个工单**都把整棵树重走一遍（摄影师 × 产线 × 候选目录），
+/// 几百个工单就是几百次全树遍历，全落在 SMB 上。索引一次后，
+/// 每个工单只做内存匹配，核对口径与遍历顺序保持不变。
+fn build_raw_index() -> (Vec<RawIndexEntry>, bool) {
     let base = raw_base();
     if !base.is_dir() {
-        return (false, String::new(), String::new(), 0, "01原始素材盘不可达".into());
+        return (Vec::new(), false);
     }
-    let target = folder_name.trim().to_lowercase();
-    let order_id = folder_name.split_whitespace().next().unwrap_or("").to_string();
-    let mut empty_candidate: Option<(String, String)> = None;
-
     let Ok(photographers) = std::fs::read_dir(&base) else {
-        return (false, String::new(), String::new(), 0, "01原始素材盘不可达".into());
+        return (Vec::new(), false);
     };
-
+    let mut out = Vec::new();
     for photographer in photographers.flatten() {
         if !photographer.file_type().map(|k| k.is_dir()).unwrap_or(false) {
             continue;
@@ -180,8 +210,6 @@ fn find_raw_backup(department: &str, folder_name: &str) -> (bool, String, String
                 continue;
             }
             let dept_name = dept_dir.file_name().to_string_lossy().to_string();
-            // 优先本产线，其它产线作为备选
-            let is_own_dept = dept_name == department;
             let Ok(candidates) = std::fs::read_dir(dept_dir.path()) else {
                 continue;
             };
@@ -189,34 +217,64 @@ fn find_raw_backup(department: &str, folder_name: &str) -> (bool, String, String
                 if !candidate.file_type().map(|k| k.is_dir()).unwrap_or(false) {
                     continue;
                 }
-                let name = candidate.file_name().to_string_lossy().to_string();
-                let matched = name.trim().to_lowercase() == target
-                    || (order_id.len() >= 6 && name.starts_with(&order_id));
-                if !matched {
-                    continue;
-                }
-                let count = count_valid_files(&candidate.path());
-                if count > 0 {
-                    let note = if is_own_dept {
-                        format!("存在 ({pg_name} · {count}个文件)")
-                    } else {
-                        format!("存在 ({pg_name} · {dept_name} · {count}个文件)")
-                    };
-                    return (
-                        true,
-                        pg_name,
-                        candidate.path().to_string_lossy().to_string(),
-                        count,
-                        note,
-                    );
-                }
-                if empty_candidate.is_none() {
-                    empty_candidate = Some((
-                        pg_name.clone(),
-                        candidate.path().to_string_lossy().to_string(),
-                    ));
-                }
+                out.push(RawIndexEntry {
+                    photographer: pg_name.clone(),
+                    department: dept_name.clone(),
+                    name: candidate.file_name().to_string_lossy().to_string(),
+                    path: candidate.path(),
+                });
             }
+        }
+    }
+    (out, true)
+}
+
+/// 在索引里找对应备份：返回（是否有有效备份、摄影师、路径、文件数、说明）。
+///
+/// 匹配口径与遍历顺序和旧实现一致：目录名相同（忽略大小写与首尾空格）或工单 ID 前缀相同，
+/// 取第一个有有效文件的候选；都没有时退回第一个空目录。
+fn find_raw_backup(
+    index: &[RawIndexEntry],
+    base_reachable: bool,
+    department: &str,
+    folder_name: &str,
+) -> (bool, String, String, u64, String) {
+    if !base_reachable {
+        return (false, String::new(), String::new(), 0, "01原始素材盘不可达".into());
+    }
+    let target = folder_name.trim().to_lowercase();
+    let order_id = folder_name.split_whitespace().next().unwrap_or("").to_string();
+    let mut empty_candidate: Option<(String, String)> = None;
+
+    for entry in index {
+        let matched = entry.name.trim().to_lowercase() == target
+            || (order_id.len() >= 6 && entry.name.starts_with(&order_id));
+        if !matched {
+            continue;
+        }
+        let count = count_valid_files(&entry.path);
+        if count > 0 {
+            let note = if entry.department == department {
+                format!("存在 ({} · {count}个文件)", entry.photographer)
+            } else {
+                format!(
+                    "存在 ({} · {} · {count}个文件)",
+                    entry.photographer, entry.department
+                )
+            };
+            return (
+                true,
+                entry.photographer.clone(),
+                entry.path.to_string_lossy().to_string(),
+                count,
+                note,
+            );
+        }
+        if empty_candidate.is_none() {
+            empty_candidate = Some((
+                entry.photographer.clone(),
+                entry.path.to_string_lossy().to_string(),
+            ));
         }
     }
 
@@ -226,13 +284,33 @@ fn find_raw_backup(department: &str, folder_name: &str) -> (bool, String, String
     }
 }
 
-/// 扫描 02视频部 下全部「源文件」目录。
+/// 扫描 02视频部 下全部「源文件」目录（不带进度，导出路径用）。
 pub fn scan_video_sources() -> ScanReport {
+    scan_with(&|_| {})
+}
+
+/// 扫描并把进度交给 `sink`（前端经 Channel 订阅）。
+///
+/// 阶段：index（建原始素材索引）→ find（按产线找源文件目录）→ check（逐个核对并推 item）→ done。
+pub fn scan_with(sink: &(dyn Fn(ScanProgress) + Sync)) -> ScanReport {
+    let started = Instant::now();
+    let stage = |name: &str, done: usize, total: usize, message: String| {
+        sink(ScanProgress::Stage {
+            stage: name.to_string(),
+            message,
+            done,
+            total,
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
+    };
+
     let root = video_root();
     let mut report = ScanReport {
         root: root.to_string_lossy().to_string(),
         ..Default::default()
     };
+
+    stage("index", 0, 1, "正在建立 01原始素材 索引…".to_string());
 
     if !root.is_dir() {
         report
@@ -253,50 +331,48 @@ pub fn scan_video_sources() -> ScanReport {
         .collect();
     dept_dirs.sort();
 
-    for dept_path in dept_dirs {
-        let department = dept_path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
+    let (raw_index, base_reachable) = build_raw_index();
+    stage(
+        "index",
+        1,
+        1,
+        if base_reachable {
+            format!("原始素材索引完成（{} 个候选目录）", raw_index.len())
+        } else {
+            "01原始素材盘不可达，将全部标记为无备份".to_string()
+        },
+    );
 
-        for order_dir in find_source_folders(&dept_path, &mut report.skipped) {
-            let folder_name = order_dir
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            let rel = order_dir
-                .strip_prefix(&dept_path)
-                .map_or_else(
-                    |_| folder_name.clone(),
-                    |p| p.to_string_lossy().replace('\\', "/"),
-                );
-            let source_dir = order_dir.join("源文件");
-            let (non_drp, drp, bytes) = tally(&source_dir);
+    // 先把全部「源文件」目录找出来，核对阶段才有确定的总进度
+    let targets = collect_targets(&dept_dirs, &mut report.skipped, sink, started);
+    let total = targets.len();
+    stage(
+        "check",
+        0,
+        total,
+        format!("找到 {total} 个源文件目录，开始逐个核对…"),
+    );
 
-            // 与 Python 版一致：源文件目录为空也列出，方便看到"占位"工单
-            let (has_backup, photographer, backup_path, raw_count, status) =
-                find_raw_backup(&department, &folder_name);
-
-            report.total_files += non_drp;
-            report.total_bytes += bytes;
-            if !has_backup {
-                report.no_backup_count += 1;
-            }
-            report.items.push(ScanItem {
-                department: department.clone(),
-                order_folder: folder_name,
-                order_folder_rel: rel,
-                path: source_dir.to_string_lossy().to_string(),
-                non_drp_count: non_drp,
-                drp_count: drp,
-                size_bytes: bytes,
-                has_raw_backup: has_backup,
-                raw_photographer: photographer,
-                raw_backup_path: backup_path,
-                raw_file_count: raw_count,
-                raw_status: status,
-            });
+    for (index, (department, order_dir, dept_path)) in targets.iter().enumerate() {
+        let item = build_item(department, order_dir, dept_path, &raw_index, base_reachable);
+        report.total_files += item.non_drp_count;
+        report.total_bytes += item.size_bytes;
+        if !item.has_raw_backup {
+            report.no_backup_count += 1;
         }
+        sink(ScanProgress::Item {
+            done: index + 1,
+            total,
+            item: item.clone(),
+        });
+        let folder = item.order_folder.clone();
+        report.items.push(item);
+        stage(
+            "check",
+            index + 1,
+            total,
+            format!("正在核对 {}/{}：{folder}", index + 1, total),
+        );
     }
 
     // 无备份的排前面，其次按占用从大到小
@@ -305,7 +381,87 @@ pub fn scan_video_sources() -> ScanReport {
             .cmp(&b.has_raw_backup)
             .then(b.size_bytes.cmp(&a.size_bytes))
     });
+    stage(
+        "done",
+        total,
+        total,
+        format!(
+            "扫描完成：{} 个工单目录，{} 个无备份",
+            report.items.len(),
+            report.no_backup_count
+        ),
+    );
     report
+}
+
+/// 按产线找出全部「源文件」目录：返回（产线名, 工单目录, 产线路径）。
+fn collect_targets(
+    dept_dirs: &[PathBuf],
+    skipped: &mut Vec<String>,
+    sink: &(dyn Fn(ScanProgress) + Sync),
+    started: Instant,
+) -> Vec<(String, PathBuf, PathBuf)> {
+    let mut targets = Vec::new();
+    for (index, dept_path) in dept_dirs.iter().enumerate() {
+        let department = dept_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        sink(ScanProgress::Stage {
+            stage: "find".to_string(),
+            message: format!(
+                "正在查找源文件目录：{department}（{}/{}）",
+                index + 1,
+                dept_dirs.len()
+            ),
+            done: index,
+            total: dept_dirs.len(),
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        });
+        for order_dir in find_source_folders(dept_path, skipped) {
+            targets.push((department.clone(), order_dir, dept_path.clone()));
+        }
+    }
+    targets
+}
+
+/// 核对单个工单目录：统计源文件 + 在索引里找原始素材备份。
+fn build_item(
+    department: &str,
+    order_dir: &Path,
+    dept_path: &Path,
+    raw_index: &[RawIndexEntry],
+    base_reachable: bool,
+) -> ScanItem {
+    let folder_name = order_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let rel = order_dir.strip_prefix(dept_path).map_or_else(
+        |_| folder_name.clone(),
+        |p| p.to_string_lossy().replace('\\', "/"),
+    );
+    let source_dir = order_dir.join("源文件");
+    let (non_drp, drp, bytes) = tally(&source_dir);
+
+    // 与 Python 版一致：源文件目录为空也列出，方便看到"占位"工单
+    let (has_backup, photographer, backup_path, raw_count, status) =
+        find_raw_backup(raw_index, base_reachable, department, &folder_name);
+
+    ScanItem {
+        department: department.to_string(),
+        order_folder: folder_name,
+        order_folder_rel: rel,
+        path: source_dir.to_string_lossy().to_string(),
+        non_drp_count: non_drp,
+        drp_count: drp,
+        size_bytes: bytes,
+        has_raw_backup: has_backup,
+        raw_photographer: photographer,
+        raw_backup_path: backup_path,
+        raw_file_count: raw_count,
+        raw_status: status,
+    }
 }
 
 /// 导出 CSV（UTF-8 BOM，便于 Excel 直接打开中文）。
