@@ -4,17 +4,23 @@ import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/mo
 import { useUpdater } from "../lib/useUpdater";
 import { updateProgressText } from "../lib/format";
 
+/** 应用开着时每多少分钟自动复查一次更新（窗口不可见时不查）。 */
+const AUTO_CHECK_MINUTES = 30;
+
 /**
- * 启动时的一次更新提示：有新版本才弹，没有就当它不存在。
+ * 更新提示：启动时查一次，之后应用开着也每 30 分钟复查一次；有新版本才弹。
  *
- * 检查失败（离线、镜像全挂）不弹窗：启动页不该被一个网络问题挡住，
+ * 「稍后」只对当前这个版本生效：之后又发了更新的版本，会再弹一次。
+ *
+ * 检查失败（离线、镜像全挂）不弹窗：不该被一个网络问题打扰，
  * 想看具体原因去设置页点「检查更新」。
  */
 export function UpdatePrompt() {
-  const { result, installing, progress, install } = useUpdater(true);
-  const [dismissed, setDismissed] = useState(false);
+  const { result, installing, progress, install } = useUpdater(AUTO_CHECK_MINUTES);
+  /** 用户点「稍后」的那个版本号；null = 还没忽略过。 */
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
 
-  if (!result?.available || dismissed) return null;
+  if (!result?.available || result.version === dismissedVersion) return null;
 
   const percent =
     progress?.total && progress.total > 0
@@ -25,7 +31,7 @@ export function UpdatePrompt() {
     <Modal
       isOpen
       onOpenChange={(open) => {
-        if (!open) setDismissed(true);
+        if (!open) setDismissedVersion(result.version);
       }}
       size="sm"
     >
@@ -66,7 +72,7 @@ export function UpdatePrompt() {
               disabled={installing}
               onClick={() => {
                 close();
-                setDismissed(true);
+                setDismissedVersion(result.version);
               }}
             >
               稍后

@@ -557,7 +557,9 @@ Tauri 版走**独立版本线 v2.x**（高于 Python 老版 v1.x），避免共�
 - **签名私钥**：`TAURI_SIGNING_PRIVATE_KEY`（仓库 Actions Secrets）。丢了就再也发不了更新，务必离线备份。
 - **发布**：推 `v*` 标签 → CI 打包签名 → 生成 `latest.json` 与 `latest.cn.json` → 上传 Release。
   `latest.cn.json` 由 `scripts/make-update-manifest.mjs` 生成（安装包地址带镜像前缀）；缺 `.sig` 直接失败。
-- **检查更新**：启动时查一次（有新版本才弹窗），或「系统设置 → 软件更新」手动查；设置页会显示实际命中的端点。
+- **检查更新**：启动时查一次，**应用开着也每 30 分钟自动复查一次**（窗口最小化/不可见时不查，
+  切回前台且距上次检查已满 30 分钟会立刻补查）；有新版本才弹窗，「稍后」只对当前版本生效，
+  之后发了更新的版本会再弹。也可在「系统设置 → 软件更新」手动查，设置页会显示实际命中的端点。
 - **下载加速（自动测速 + 多节点并发 + 断点换源续传）**：
   - manifest 请求带 `?cb=<毫秒>` 破缓存：代理会缓存 `releases/latest/...` 导致读到上一个版本，加参数后总能拿到最新。
   - 内置节点：`gh-proxy.com`、`edgeone.gh-proxy.com`、`hk.gh-proxy.com`、`gh-proxy.org`，外加官方直连；
