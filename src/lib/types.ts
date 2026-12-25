@@ -368,6 +368,8 @@ export interface SetupStatus {
   missing: string[];
   env_path: string;
   env_exists: boolean;
+  /** 本机配置文件是否已加密（明文 .env 为 false）。 */
+  env_encrypted: boolean;
   db_host: string;
   db_port: number;
   db_switch: string;

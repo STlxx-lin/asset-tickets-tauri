@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 /// Tauri 版独立版本线（v2.x，高于 Python 老版 v1.x，共用同一张版本表时不会被误判过期）。
 /// 发布新 Tauri 版时同步升这里 + package.json + tauri.conf.json + Cargo.toml。
-pub const APP_VERSION: &str = "v2.3.0";
+pub const APP_VERSION: &str = "v2.4.0";
 
 /// 默认角色：唯一来源，与 `database.DEFAULT_ROLES` 保持一致。
 pub const DEFAULT_ROLES: [&str; 9] = [
@@ -273,14 +273,14 @@ fn candidate_paths() -> Vec<PathBuf> {
     paths
 }
 
-/// 读配置文件文本：落盘可能是 DPAPI 密文（`WMSENC1:` 开头），这里自动解密。
+/// 读配置文件文本：可能是明文、DPAPI 密文（`WMSENC1:`）或内置密钥密文（`WMSENC2:`），这里自动解码。
 ///
 /// 解不开（换用户 / 换机器 / 被篡改）时返回错误，由调用方决定跳过还是报错——
 /// 绝不把密文当明文解析，那会得到一份「看起来配了、其实全空」的配置。
 fn read_env_text(path: &Path) -> Result<String, String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|err| format!("读取配置失败（{}）：{err}", path.display()))?;
-    crate::secret::unprotect(&raw).map_err(|err| format!("{}（{}）", err, path.display()))
+    crate::secret::decode(&raw).map_err(|err| format!("{}（{}）", err, path.display()))
 }
 
 fn locate_env() -> (HashMap<String, String>, Option<PathBuf>) {

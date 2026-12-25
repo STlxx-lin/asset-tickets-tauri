@@ -82,9 +82,11 @@ export function SetupFetchForm() {
       <div className="flex items-start gap-2 text-xs text-text-secondary">
         <RiInformationLine className="mt-px size-3.5 shrink-0" aria-hidden />
         <span>
-          地址返回 <bdi className="font-mono">.env</bdi> 文本（<bdi className="font-mono">KEY=VALUE</bdi>
-          ，可带注释）。配置写到本机并用 Windows DPAPI 加密（只有当前用户在这台机器上能解开），
-          读取时自动解密；不进安装包、不上传，保存后应用会重启。
+          地址可以返回明文 <bdi className="font-mono">.env</bdi> 文本（<bdi className="font-mono">KEY=VALUE</bdi>
+          ，可带注释），也可以返回用 <bdi className="font-mono">scripts/encrypt-env-shared.mjs</bdi>{" "}
+          生成的加密文件（<bdi className="font-mono">WMSENC2:</bdi> 开头）——应用内置密钥，设备拉到就自动解密。
+          配置写到本机后用 Windows DPAPI 再加密一层（只有当前用户在这台机器上能解开）；不进安装包、不上传，
+          保存后应用会重启。
           <br />
           内网明文 http：同一局域网内被抓包就能看到里面的数据库密码，只在公司内网用。
         </span>

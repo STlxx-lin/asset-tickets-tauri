@@ -66,6 +66,8 @@ pub struct SetupStatus {
     /// 配置会写到哪个文件（已有 `.env` 就地改写，否则落到用户目录）。
     pub env_path: String,
     pub env_exists: bool,
+    /// 本机配置文件是否已加密（明文 .env 为 false，配置页保存后变 true）。
+    pub env_encrypted: bool,
     pub db_host: String,
     pub db_port: u16,
     pub db_switch: String,
@@ -110,6 +112,10 @@ pub fn setup_status() -> SetupStatus {
             .map(|p| p.display().to_string())
             .unwrap_or_default(),
         env_exists: path.as_ref().is_some_and(|p| p.is_file()),
+        env_encrypted: path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|raw| crate::secret::is_encrypted(&raw)),
         db_host: cfg.db_host,
         db_port: cfg.db_port,
         db_switch: cfg.db_switch,
@@ -283,7 +289,11 @@ pub async fn setup_fetch(args: SetupFetchArgs) -> Result<SetupOutcome, String> {
         .await
         .map_err(|err| format!("读取配置内容失败：{err}"))?;
 
-    let fetched = config::parse_env_text(&body);
+    // 配置地址可以返回明文 .env，也可以返回加密文件（内置密钥 WMSENC2 / 本机 DPAPI WMSENC1）：
+    // 统一走 decode 解码后再解析，设备侧不需要区分。
+    let decoded = crate::secret::decode(&body)
+        .map_err(|err| format!("配置地址返回的内容解不开：{err}"))?;
+    let fetched = config::parse_env_text(&decoded);
     let mut updates = collect_fetchable(&fetched)?;
     let received: Vec<String> = updates.iter().map(|(key, _)| key.clone()).collect();
     // 记住地址：下次打开配置页直接带出来，换机器也不用重敲。
