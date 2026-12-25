@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::fmt::Write as _;
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
@@ -28,7 +28,7 @@ fn raw_base() -> PathBuf {
 }
 
 /// 一个「源文件」目录的盘点结果。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanItem {
     /// 产线
     pub department: String,
@@ -56,7 +56,7 @@ pub struct ScanItem {
     pub raw_status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ScanReport {
     pub root: String,
     pub items: Vec<ScanItem>,
@@ -65,6 +65,59 @@ pub struct ScanReport {
     pub total_bytes: u64,
     /// 访问失败的路径
     pub skipped: Vec<String>,
+}
+
+/// 落盘缓存的扫描结果：带扫描时间，前端据此提示「这是什么时候扫的」。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedScan {
+    /// `YYYY-MM-DD HH:MM:SS`（本地时间）。
+    pub scanned_at: String,
+    pub report: ScanReport,
+}
+
+/// 缓存文件位置：`%APPDATA%/素材工单系统/cache/video_scan.json`。
+///
+/// 与本机 `.env` 同一个用户目录（`config::user_env_path` 的父目录），
+/// 安装目录可能不可写，用户目录既可写又不会被更新覆盖。
+fn cache_path() -> Option<PathBuf> {
+    // 直接读 APPDATA，不依赖 crate::config：本模块被集成测试以 #[path] 方式单独编译。
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(
+        PathBuf::from(appdata)
+            .join("素材工单系统")
+            .join("cache")
+            .join("video_scan.json"),
+    )
+}
+
+/// 把扫描结果写进缓存（先写临时文件再改名，避免写一半被读到坏 JSON）。
+pub fn save_cache(report: &ScanReport) {
+    let Some(path) = cache_path() else {
+        return;
+    };
+    let payload = CachedScan {
+        scanned_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        report: report.clone(),
+    };
+    let Ok(text) = serde_json::to_string(&payload) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return;
+        }
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, text).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+/// 读缓存：文件不存在 / 解析失败都当没有缓存（调用方去真扫一次）。
+pub fn load_cache() -> Option<CachedScan> {
+    let path = cache_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<CachedScan>(&text).ok()
 }
 
 /// 系统垃圾文件：不计入「有效素材」。

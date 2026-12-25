@@ -1,6 +1,6 @@
 {
   "name": "workorder-desktop",
-  "version": "2.2.7",
+  "version": "2.2.8",
   "description": "素材工单管理系统 · Tauri 2 + BoardUI 重构版（骨架 + 仪表盘 + 只读详情）",
   "scripts": {
     "dev": "vite",

@@ -30,7 +30,17 @@ pub async fn video_scan_sources(
     })
     .await
     .map_err(|err| format!("扫描线程异常: {err}"))?;
+    // 真扫完才刷新缓存：页面下次进来直接显示这份结果，不用再扫几分钟
+    crate::video_scan::save_cache(&report);
     Ok(report)
+}
+
+/// 读上次扫描的缓存（没有缓存返回 null，前端据此决定要不要真扫）。
+///
+/// 缓存只在点「重新扫描」时刷新；页面进来先显示缓存，避免每次进页面都重扫一遍素材盘。
+#[tauri::command]
+pub fn video_scan_cached() -> Option<crate::video_scan::CachedScan> {
+    crate::video_scan::load_cache()
 }
 
 #[derive(Debug, Deserialize)]
@@ -52,7 +62,12 @@ pub struct ScanExportResult {
 /// 扫描一次并导出（纯同步）。只由 `video_scan_export` 的阻塞闭包调用，
 /// 调用点唯一 ⇒ 一次导出只对素材盘做一次全量递归。
 pub(crate) fn export_scan_report(dir: &str, is_txt: bool) -> Result<ScanExportResult, String> {
-    let report = crate::video_scan::scan_video_sources();
+    // 导出用当前显示的那份结果：有缓存就用缓存，避免「导出时偷偷重扫一遍」导致
+    // 导出的内容和页面上看到的对不上。没有缓存（从未扫过）才真扫。
+    let report = crate::video_scan::load_cache().map_or_else(
+        crate::video_scan::scan_video_sources,
+        |cached| cached.report,
+    );
     write_scan_report(&report, dir, is_txt)
 }
 

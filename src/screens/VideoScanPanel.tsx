@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { RiDownload2Line, RiRefreshLine, RiSearchLine } from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
 import { toast } from "@/components/base/toast/toast";
-import { videoScanExport, videoScanSources } from "../lib/api";
+import { videoScanCached, videoScanExport, videoScanSources } from "../lib/api";
 import type { ScanProgress, ScanReport } from "../lib/api";
 import type { Text } from "../lib/alias";
 import { formatSize } from "../lib/format";
@@ -93,13 +93,34 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
   /** 核对阶段：已核对 / 总数。 */
   const [checked, setChecked] = useState(0);
   const [checkTotal, setCheckTotal] = useState(0);
+  /** 当前显示的是哪次扫描的结果（缓存时间戳）；刚扫完时为 null。 */
+  const [cacheAt, setCacheAt] = useState<Text | null>(null);
 
-  const load = useCallback(async () => {
+  /**
+   * 进页面先读缓存直接显示，**只有点「重新扫描」才真的重扫素材盘**。
+   * 扫描要遍历整棵素材盘（几分钟），每次进页面都重扫既慢又没必要。
+   */
+  const load = useCallback(async (options?: { force?: boolean }) => {
+    if (!options?.force) {
+      try {
+        const cached = await videoScanCached();
+        if (cached) {
+          setReport(cached.report);
+          setCacheAt(cached.scanned_at);
+          setLoading(false);
+          setError(null);
+          return;
+        }
+      } catch {
+        // 读不到缓存就按「没扫过」处理，下面正常扫一次
+      }
+    }
     setLoading(true);
     setError(null);
     setStage(null);
     setChecked(0);
     setCheckTotal(0);
+    setCacheAt(null);
     setReport(null);
     try {
       const data = await videoScanSources(adminToken, (event) => {
@@ -131,6 +152,7 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
         });
       });
       setReport(data);
+      setCacheAt(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -207,7 +229,7 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
             variant="secondary"
             leadingIcon={RiRefreshLine}
             disabled={loading}
-            onClick={load}
+            onClick={() => void load({ force: true })}
           >
             {loading ? "扫描中…" : "重新扫描"}
           </Button>
@@ -241,6 +263,14 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
         <Metric label="待清理文件" value={String(report?.total_files ?? 0)} />
         <Metric label="可释放空间" value={formatSize(report?.total_bytes ?? 0)} />
       </div>
+
+      {/* 缓存提示：显示的是哪次扫描的结果，点「重新扫描」才会更新 */}
+      {cacheAt && !loading ? (
+        <div className="rounded-lg border border-separator-border bg-background-secondary-default px-3 py-2 text-caption-2-regular text-text-secondary">
+          当前显示的是 <bdi className="font-mono">{cacheAt}</bdi> 的扫描结果（缓存）。
+          需要最新数据请点右上角「重新扫描」。
+        </div>
+      ) : null}
 
       {error ? (
         <div className="rounded-lg border border-status-rose-text/40 bg-status-rose-background px-3 py-2 text-xs text-text-error-primary">

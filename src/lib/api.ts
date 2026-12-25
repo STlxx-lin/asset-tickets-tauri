@@ -708,6 +708,11 @@ export function videoScanSources(
   return call<ScanReport>("video_scan_sources", { args: { adminToken }, onProgress: channel });
 }
 
+/** 读上次扫描的落盘缓存；从未扫过返回 null。 */
+export function videoScanCached(): Promise<{ scanned_at: Text; report: ScanReport } | null> {
+  return call<{ scanned_at: Text; report: ScanReport } | null>("video_scan_cached");
+}
+
 /** 导出扫描结果到指定目录（仅管理员）。 */
 export function videoScanExport(
   adminToken: number,
