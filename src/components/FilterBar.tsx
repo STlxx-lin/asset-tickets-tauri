@@ -8,6 +8,9 @@ import { CalendarDate } from "@internationalized/date";
 import { STATUS_FILTER_OPTIONS } from "../lib/statusMeta";
 import type { Text } from "../lib/alias";
 
+/** 日期区间按哪个时间筛。 */
+export type DateField = "created" | "completed";
+
 export interface Filters {
   keyword: Text;
   department: Text;
@@ -16,6 +19,12 @@ export interface Filters {
   /** YYYY-MM-DD（含） */
   dateStart: Text;
   dateEnd: Text;
+  /**
+   * 日期区间口径：
+   * - `created`（默认）：按工单创建时间
+   * - `completed`：按完成时间——美工或剪辑任一完成日期落在区间内就显示，未完成的工单不显示
+   */
+  dateField: DateField;
 }
 
 export const ALL_DEPTS = "全部产线";
@@ -41,6 +50,7 @@ export function defaultFilters(): Filters {
     creator: ALL_CREATORS,
     dateStart: fmt(first),
     dateEnd: fmt(today),
+    dateField: "created",
   };
 }
 
@@ -170,6 +180,20 @@ export function FilterBar({
         className="ms-auto flex flex-none items-center gap-2 border-0 p-0"
       >
         <legend className="sr-only">日期与筛选操作</legend>
+        <div className="w-[112px] flex-none">
+          <Select
+            aria-label="日期口径"
+            selectedKey={filters.dateField}
+            onSelectionChange={(key) =>
+              set({ dateField: key === "completed" ? "completed" : "created" })
+            }
+            size="sm"
+          >
+            <SelectItem id="created">创建时间</SelectItem>
+            <SelectItem id="completed">完成时间</SelectItem>
+          </Select>
+        </div>
+
         <div className="flex flex-none items-center gap-1.5">
           <DatePicker
             aria-label="开始日期"

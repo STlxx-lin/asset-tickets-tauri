@@ -134,14 +134,28 @@ function dateOf(created: Text | null): Text {
   return created.slice(0, 10);
 }
 
+/** 工单的完成日期：美工或剪辑任一完成即算（没有完成时间返回空数组）。 */
+function completedDates(r: WorkOrderRow): Text[] {
+  return [dateOf(r.art_end_time), dateOf(r.edit_end_time)].filter((d) => d !== "");
+}
+
 /** 与 Python 版 apply_filters 一致：日期区间 + 产线 + 状态(全局或美工) + 发起人 + 全字段关键字。 */
 function applyFilters(rows: WorkOrderRow[], f: Filters): WorkOrderRow[] {
   const keyword = f.keyword.trim().toLowerCase();
   return rows.filter((r) => {
-    const created = dateOf(r.created_at);
-    if (created) {
-      if (f.dateStart && created < f.dateStart) return false;
-      if (f.dateEnd && created > f.dateEnd) return false;
+    if (f.dateField === "completed") {
+      // 按完成时间：美工或剪辑任一完成日期落在区间内才算；没完成的工单不显示
+      const dates = completedDates(r);
+      const inRange = dates.some(
+        (d) => (!f.dateStart || d >= f.dateStart) && (!f.dateEnd || d <= f.dateEnd),
+      );
+      if (!inRange) return false;
+    } else {
+      const created = dateOf(r.created_at);
+      if (created) {
+        if (f.dateStart && created < f.dateStart) return false;
+        if (f.dateEnd && created > f.dateEnd) return false;
+      }
     }
     if (f.department !== ALL_DEPTS && r.department !== f.department) return false;
     if (f.status !== ALL_STATUSES && r.status !== f.status && r.art_status !== f.status) return false;
@@ -987,7 +1001,11 @@ export function DashboardScreen({ boot,
                       <TableBody
                         renderEmptyState={() => (
                           <div className="px-4 py-10 text-center text-xs text-text-secondary">
-                            {loading ? "正在加载工单..." : "当前筛选条件下无符合条件的工单"}
+                            {loading
+                              ? "正在加载工单..."
+                              : filters.dateField === "completed"
+                                ? "当前筛选条件下无已完成工单（按完成时间筛选，未完成的工单不显示）"
+                                : "当前筛选条件下无符合条件的工单"}
                           </div>
                         )}
                       >
