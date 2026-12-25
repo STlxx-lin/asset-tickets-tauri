@@ -1,9 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { RiDownload2Line, RiRefreshLine, RiSearchLine } from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
+import { Modal, ModalBody, ModalFooter, ModalHeader } from "@/components/base/modal/modal";
 import { toast } from "@/components/base/toast/toast";
-import { videoScanCached, videoScanExport, videoScanSources } from "../lib/api";
-import type { ScanProgress, ScanReport } from "../lib/api";
+import {
+  videoScanCached,
+  videoScanDetail,
+  videoScanExport,
+  videoScanOpenFolder,
+  videoScanSources,
+} from "../lib/api";
+import type { ScanDetail, ScanItem, ScanProgress, ScanReport } from "../lib/api";
 import type { Text } from "../lib/alias";
 import { formatSize } from "../lib/format";
 
@@ -81,6 +88,180 @@ function ScanProgressBar({
   );
 }
 
+/** 双击行弹出的明细：源文件目录里的文件清单 + 备份核对信息 + 打开文件夹。 */
+function ScanDetailModal({
+  row,
+  adminToken,
+  onClose,
+}: {
+  row: ScanItem;
+  adminToken: number;
+  onClose: () => void;
+}) {
+  const [detail, setDetail] = useState<ScanDetail | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<Text | null>(null);
+  const [notice, setNotice] = useState<Text | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setError(null);
+    videoScanDetail(row.path, adminToken)
+      .then((data) => {
+        if (alive) setDetail(data);
+      })
+      .catch((err: unknown) => {
+        if (alive) setError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [row.path, adminToken]);
+
+  const open = async (path: Text, kind: "source" | "backup") => {
+    setNotice(null);
+    try {
+      await videoScanOpenFolder(path, kind, adminToken);
+    } catch (err) {
+      setNotice(`打开失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  return (
+    <Modal isOpen onOpenChange={(open) => !open && onClose()} size="2xl">
+      {() => (
+        <>
+          <ModalHeader
+            title={row.order_folder || "（无目录名）"}
+            description={`${row.department} · ${row.order_folder_rel}`}
+            closeLabel="关闭"
+          />
+          <ModalBody className="flex flex-col gap-3">
+            {/* 汇总 */}
+            <div className="grid grid-cols-3 gap-2">
+              <div className="rounded-lg border border-separator-border bg-background-secondary-default px-3 py-2">
+                <div className="text-caption-2-regular text-text-secondary">待清理文件</div>
+                <div className="font-mono text-body-2-medium text-text-primary">
+                  {detail ? detail.non_drp_count : row.non_drp_count}
+                </div>
+              </div>
+              <div className="rounded-lg border border-separator-border bg-background-secondary-default px-3 py-2">
+                <div className="text-caption-2-regular text-text-secondary">占用</div>
+                <div className="font-mono text-body-2-medium text-text-primary">
+                  {formatSize(detail ? detail.size_bytes : row.size_bytes)}
+                </div>
+              </div>
+              <div className="rounded-lg border border-separator-border bg-background-secondary-default px-3 py-2">
+                <div className="text-caption-2-regular text-text-secondary">.drp（保留）</div>
+                <div className="font-mono text-body-2-medium text-text-primary">
+                  {detail ? detail.drp_count : row.drp_count}
+                </div>
+              </div>
+            </div>
+
+            {/* 原始素材核对 */}
+            <div className="rounded-lg border border-separator-border bg-background-secondary-default px-3 py-2 text-caption-2-regular">
+              <div className="flex items-center gap-2">
+                <span className="text-text-secondary">原始素材核对：</span>
+                <span
+                  className={cx(
+                    "rounded px-1.5 py-0.5",
+                    row.has_raw_backup
+                      ? "bg-status-lime-background text-status-lime-text"
+                      : "bg-status-rose-background text-text-error-primary",
+                  )}
+                >
+                  {row.has_raw_backup ? `已归档 · ${row.raw_file_count}` : "无备份"}
+                </span>
+                <span className="min-w-0 truncate text-text-secondary">{row.raw_status}</span>
+              </div>
+              <div className="mt-1 break-all text-text-tertiary">源文件目录：{row.path}</div>
+              {row.raw_backup_path ? (
+                <div className="mt-0.5 break-all text-text-tertiary">备份目录：{row.raw_backup_path}</div>
+              ) : null}
+            </div>
+
+            {/* 文件清单 */}
+            {loading ? (
+              <div className="py-8 text-center text-caption-2-regular text-text-secondary">正在读取文件明细…</div>
+            ) : error ? (
+              <div className="rounded-lg border border-status-rose-text/40 bg-status-rose-background px-3 py-2 text-caption-2-regular text-text-error-primary">
+                {error}
+              </div>
+            ) : detail ? (
+              <div className="max-h-[42vh] overflow-auto rounded-lg border border-separator-border">
+                <table className="w-full table-fixed border-collapse text-caption-1-regular">
+                  <thead className="sticky top-0 bg-background-secondary-default">
+                    <tr className="text-left text-caption-2-semibold text-text-secondary">
+                      <th className="px-3 py-1.5 font-medium">文件</th>
+                      <th className="w-[120px] px-3 py-1.5 text-right font-medium">大小</th>
+                      <th className="w-[76px] px-3 py-1.5 text-right font-medium">类型</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detail.files.map((file) => (
+                      <tr key={file.rel} className="border-t border-separator-border">
+                        <td className="truncate px-3 py-1 text-text-primary" title={file.rel}>
+                          {file.rel}
+                        </td>
+                        <td className="px-3 py-1 text-right font-mono text-text-secondary">
+                          {formatSize(file.size)}
+                        </td>
+                        <td className="px-3 py-1 text-right">
+                          {file.is_drp ? (
+                            <span className="rounded bg-background-tertiary-default px-1.5 py-0.5 text-caption-2-regular text-text-tertiary">
+                              .drp
+                            </span>
+                          ) : (
+                            <span className="text-caption-2-regular text-text-tertiary">素材</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {detail.files_truncated ? (
+                  <div className="border-t border-separator-border px-3 py-1.5 text-caption-2-regular text-text-tertiary">
+                    共 {detail.files_total} 个文件，只列出占用最大的 {detail.files.length} 个；完整清单请打开文件夹查看。
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {notice ? (
+              <div className="rounded-lg border border-status-rose-text/40 bg-status-rose-background px-3 py-2 text-caption-2-regular text-text-error-primary">
+                {notice}
+              </div>
+            ) : null}
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="secondary" size="small" onClick={() => void open(row.path, "source")}>
+              打开源文件夹
+            </Button>
+            {row.raw_backup_path ? (
+              <Button
+                variant="secondary"
+                size="small"
+                onClick={() => void open(row.raw_backup_path, "backup")}
+              >
+                打开备份文件夹
+              </Button>
+            ) : null}
+            <span className="flex-1" />
+            <Button variant="primary" size="small" onClick={onClose}>
+              关闭
+            </Button>
+          </ModalFooter>
+        </>
+      )}
+    </Modal>
+  );
+}
+
 export function VideoScanPanel({ adminToken }: { adminToken: number }) {
   const [report, setReport] = useState<ScanReport | null>(null);
   const [loading, setLoading] = useState(false);
@@ -95,6 +276,8 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
   const [checkTotal, setCheckTotal] = useState(0);
   /** 当前显示的是哪次扫描的结果（缓存时间戳）；刚扫完时为 null。 */
   const [cacheAt, setCacheAt] = useState<Text | null>(null);
+  /** 双击行打开的详情（null = 没打开）。 */
+  const [detailRow, setDetailRow] = useState<ScanItem | null>(null);
 
   /**
    * 进页面先读缓存直接显示，**只有点「重新扫描」才真的重扫素材盘**。
@@ -320,8 +503,13 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
             {rows.map((item) => (
               <tr
                 key={item.path}
-                className="border-t border-separator-border transition-colors hover:bg-background-secondary-hover"
-                title={`${item.path}\n${item.raw_status}`}
+                className="cursor-pointer border-t border-separator-border transition-colors hover:bg-background-secondary-hover"
+                title={`${item.path}\n${item.raw_status}\n双击查看明细`}
+                onDoubleClick={() => setDetailRow(item)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") setDetailRow(item);
+                }}
+                tabIndex={0}
               >
                 <td className="truncate px-3 py-1.5 text-text-secondary">{item.department}</td>
                 <td className="truncate px-3 py-1.5 text-text-primary">{item.order_folder}</td>
@@ -354,8 +542,11 @@ export function VideoScanPanel({ adminToken }: { adminToken: number }) {
         <span>
           显示 {rows.length} / {report?.items.length ?? 0} 条 · 扫描根目录 {report?.root ?? "--"}
         </span>
-        <span>本页只读扫描，不会删除任何文件；清理请在工单上用「清理视频源」逐单执行</span>
+        <span>本页只读扫描，不会删除任何文件；双击行查看明细；清理请在工单上用「清理视频源」逐单执行</span>
       </div>
+      {detailRow ? (
+        <ScanDetailModal row={detailRow} adminToken={adminToken} onClose={() => setDetailRow(null)} />
+      ) : null}
     </div>
   );
 }

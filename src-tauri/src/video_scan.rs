@@ -120,6 +120,133 @@ pub fn load_cache() -> Option<CachedScan> {
     serde_json::from_str::<CachedScan>(&text).ok()
 }
 
+/// 详情里的一个文件。
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanFile {
+    pub name: String,
+    /// 相对「源文件」目录的路径（子目录用 `/` 分隔）。
+    pub rel: String,
+    pub size: u64,
+    pub is_drp: bool,
+}
+
+/// 单个「源文件」目录的明细：文件清单（按占用从大到小，最多 `DETAIL_FILE_LIMIT` 个）+ 汇总。
+#[derive(Debug, Clone, Serialize)]
+pub struct ScanDetail {
+    pub path: String,
+    pub files: Vec<ScanFile>,
+    pub files_total: usize,
+    pub files_truncated: bool,
+    pub non_drp_count: u64,
+    pub drp_count: u64,
+    pub size_bytes: u64,
+}
+
+/// 详情最多列多少个文件：源文件目录可能有上千个文件，全列出来前端会卡。
+const DETAIL_FILE_LIMIT: usize = 500;
+
+/// 校验前端传来的「源文件」目录：必须是绝对路径、落在扫描根下、且末段是「源文件」。
+///
+/// 前端传来的路径一律不可信：只放行扫描根目录内、且名字恰好是「源文件」的目录，
+/// 其余（越界、符号链接指到别处、名字不对）一律拒绝。
+pub fn validated_source_dir(path: &str) -> Result<PathBuf, String> {
+    let candidate = PathBuf::from(path);
+    if !candidate.is_absolute() {
+        return Err("路径必须是绝对路径".to_string());
+    }
+    let canon = candidate
+        .canonicalize()
+        .map_err(|err| format!("目录不可访问：{err}"))?;
+    let root = video_root()
+        .canonicalize()
+        .map_err(|err| format!("扫描根目录不可访问：{err}"))?;
+    if !canon.starts_with(&root) {
+        return Err("路径不在扫描根目录下".to_string());
+    }
+    if canon.file_name().and_then(|n| n.to_str()) != Some("源文件") {
+        return Err("只允许查看名为「源文件」的目录".to_string());
+    }
+    Ok(canon)
+}
+
+/// 校验前端传来的备份目录：必须落在 01原始素材 根下。
+pub fn validated_backup_dir(path: &str) -> Result<PathBuf, String> {
+    let candidate = PathBuf::from(path);
+    if !candidate.is_absolute() {
+        return Err("路径必须是绝对路径".to_string());
+    }
+    let canon = candidate
+        .canonicalize()
+        .map_err(|err| format!("目录不可访问：{err}"))?;
+    let root = raw_base()
+        .canonicalize()
+        .map_err(|err| format!("01原始素材盘不可访问：{err}"))?;
+    if !canon.starts_with(&root) {
+        return Err("路径不在 01原始素材 目录下".to_string());
+    }
+    Ok(canon)
+}
+
+/// 列出「源文件」目录里的文件明细（递归），口径与 `tally` 一致：垃圾文件不计、.drp 单独计数。
+pub fn list_source_files(dir: &Path) -> ScanDetail {
+    let mut files: Vec<ScanFile> = Vec::new();
+    let (mut non_drp, mut drp, mut bytes) = (0u64, 0u64, 0u64);
+    let mut total = 0usize;
+
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => stack.push(path),
+                Ok(kind) if kind.is_file() => {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if is_junk(&name) {
+                        continue;
+                    }
+                    let is_drp = name.to_ascii_lowercase().ends_with(".drp");
+                    let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                    if is_drp {
+                        drp += 1;
+                    } else {
+                        non_drp += 1;
+                        bytes += size;
+                    }
+                    total += 1;
+                    if files.len() < DETAIL_FILE_LIMIT {
+                        let rel = path.strip_prefix(dir).map_or_else(
+                            |_| name.clone(),
+                            |p| p.to_string_lossy().replace('\\', "/"),
+                        );
+                        files.push(ScanFile {
+                            name,
+                            rel,
+                            size,
+                            is_drp,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 大文件在前：一眼看出谁占地方
+    files.sort_by(|a, b| b.size.cmp(&a.size));
+    ScanDetail {
+        path: dir.to_string_lossy().to_string(),
+        files,
+        files_total: total,
+        files_truncated: total > DETAIL_FILE_LIMIT,
+        non_drp_count: non_drp,
+        drp_count: drp,
+        size_bytes: bytes,
+    }
+}
+
 /// 系统垃圾文件：不计入「有效素材」。
 fn is_junk(name: &str) -> bool {
     matches!(

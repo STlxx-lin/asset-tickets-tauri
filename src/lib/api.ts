@@ -713,6 +713,39 @@ export function videoScanCached(): Promise<{ scanned_at: Text; report: ScanRepor
   return call<{ scanned_at: Text; report: ScanReport } | null>("video_scan_cached");
 }
 
+/** 「源文件」目录明细里的一个文件。 */
+export interface ScanFile {
+  name: Text;
+  rel: Text;
+  size: number;
+  is_drp: boolean;
+}
+
+/** 单个「源文件」目录的明细（文件清单按占用从大到小，最多 500 个）。 */
+export interface ScanDetail {
+  path: Text;
+  files: ScanFile[];
+  files_total: number;
+  files_truncated: boolean;
+  non_drp_count: number;
+  drp_count: number;
+  size_bytes: number;
+}
+
+/** 读单个「源文件」目录的文件明细（仅管理员，只读；后端会校验路径在扫描根内）。 */
+export function videoScanDetail(path: Text, adminToken: number): Promise<ScanDetail> {
+  return call<ScanDetail>("video_scan_detail", { args: { path, adminToken } });
+}
+
+/** 用系统文件管理器打开目录（kind: "source" 源文件目录 / "backup" 备份目录）。 */
+export function videoScanOpenFolder(
+  path: Text,
+  kind: "source" | "backup",
+  adminToken: number,
+): Promise<Text> {
+  return call<Text>("video_scan_open_folder", { args: { path, kind, adminToken } });
+}
+
 /** 导出扫描结果到指定目录（仅管理员）。 */
 export function videoScanExport(
   adminToken: number,

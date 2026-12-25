@@ -84,6 +84,8 @@ pub fn run() {
             commands::gallery::completed_gallery_open_system,
             commands::maintenance::scan::video_scan_sources,
             commands::maintenance::scan::video_scan_cached,
+            commands::maintenance::scan::video_scan_detail,
+            commands::maintenance::scan::video_scan_open_folder,
             commands::maintenance::scan::video_scan_export,
             commands::maintenance::media::review_media_files,
             commands::board::work_order_detail,

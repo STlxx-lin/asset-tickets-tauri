@@ -44,6 +44,67 @@ pub fn video_scan_cached() -> Option<crate::video_scan::CachedScan> {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ScanPathArgs {
+    /// 目录绝对路径（后端会校验它落在扫描根 / 原始素材根下）
+    pub path: String,
+    /// `source` = 源文件目录，`backup` = 01原始素材 里的备份目录
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default, rename = "adminToken")]
+    pub admin_token: Option<u64>,
+}
+
+/// 单个「源文件」目录的明细（仅管理员，只读）。
+#[tauri::command]
+pub async fn video_scan_detail(
+    state: State<'_, Arc<AppState>>,
+    args: ScanPathArgs,
+) -> Result<crate::video_scan::ScanDetail, String> {
+    state.require_admin(args.admin_token)?;
+    let path = args.path;
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = crate::video_scan::validated_source_dir(&path)?;
+        Ok(crate::video_scan::list_source_files(&dir))
+    })
+    .await
+    .map_err(|err| format!("读取明细线程异常: {err}"))?
+}
+
+/// 用系统文件管理器打开目录（仅管理员；路径先过白名单校验）。
+#[tauri::command]
+pub async fn video_scan_open_folder(
+    state: State<'_, Arc<AppState>>,
+    args: ScanPathArgs,
+) -> Result<String, String> {
+    state.require_admin(args.admin_token)?;
+    let is_backup = args.kind.as_deref() == Some("backup");
+    let path = args.path;
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        if is_backup {
+            crate::video_scan::validated_backup_dir(&path)
+        } else {
+            crate::video_scan::validated_source_dir(&path)
+        }
+    })
+    .await
+    .map_err(|err| format!("校验路径线程异常: {err}"))??;
+
+    let opened = target.to_string_lossy().to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        let res = std::process::Command::new("explorer").arg(&target).spawn().map(|_| ());
+        #[cfg(target_os = "macos")]
+        let res = std::process::Command::new("open").arg(&target).spawn().map(|_| ());
+        #[cfg(all(not(windows), not(target_os = "macos")))]
+        let res = std::process::Command::new("xdg-open").arg(&target).spawn().map(|_| ());
+        res.map_err(|err| format!("打开系统程序失败: {err}"))
+    })
+    .await
+    .map_err(|err| format!("打开系统程序任务异常: {err}"))??;
+    Ok(opened)
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ScanExportArgs {
     #[serde(rename = "adminToken")]
     pub admin_token: Option<u64>,
